@@ -1,0 +1,120 @@
+import React, { useEffect, useState } from 'react';
+import { statusLabel } from '../utils/requestStatus';
+import { Link } from 'react-router-dom';
+import api from '../services/api';
+import { isQuotationMandatory } from '../utils/vendorTypes';
+import { modeText, routeText } from '../utils/requestRoute';
+
+const TRIP_MODE_LABEL = {
+  Car: 'Car',
+  Train: 'Train',
+  Flight: 'Flight'
+};
+
+const BookingManagement = () => {
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const fetchAssignedRequests = async () => {
+    try {
+      setLoading(true);
+      const response = await api.get('/bookings/assigned');
+      setRequests(response.data.requests || []);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Unable to load assigned requests.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAssignedRequests();
+  }, []);
+
+  return (
+    <div className="p-4">
+      <div className="d-flex justify-content-between align-items-center mb-4">
+        <div>
+          <h2 className="fw-bold mb-1">Booking Management</h2>
+          <p className="text-muted mb-0">
+            Read-only overview of requests assigned to you. Open a request to send it
+            for vendor quotation, review quotations, or upload a ticket.
+          </p>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-danger">{error}</div>}
+
+      <div className="card shadow-sm">
+        <div className="table-responsive">
+          <table className="table table-hover mb-0">
+            <thead className="table-light">
+              <tr>
+                <th>Request ID</th>
+                <th>Employee</th>
+                <th>Route</th>
+                <th>Trip Mode</th>
+                <th>Quotation Required?</th>
+                <th>Quotation</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan="8" className="text-center py-4">Loading assigned requests...</td>
+                </tr>
+              ) : requests.length === 0 ? (
+                <tr>
+                  <td colSpan="8" className="text-center py-4">No assigned requests found.</td>
+                </tr>
+              ) : (
+                requests.map((request) => {
+                  const mandatory = isQuotationMandatory(request.trip_mode, request.flight_scope);
+                  // A hotel / car-only HR gets the row without the journey (hr_services instead).
+                  const modeDisplay = modeText(request, TRIP_MODE_LABEL);
+                  const carOnly = request.trip_mode ? request.trip_mode === 'Car' : (request.hr_services || []).every((s) => s === 'Car');
+
+                  return (
+                    <tr key={request.request_id}>
+                      <td>{request.request_id}</td>
+                      <td>{request.requester_name || request.requester_code}</td>
+                      <td>{routeText(request)}</td>
+                      <td>{modeDisplay}</td>
+                      <td>
+                        {carOnly ? (
+                          <span className="badge bg-secondary">Not Required</span>
+                        ) : mandatory ? (
+                          <span className="badge bg-danger">Mandatory</span>
+                        ) : (
+                          <span className="badge bg-info text-dark">Optional</span>
+                        )}
+                      </td>
+                      <td>
+                        {request.quotation_status ? (
+                          <span className="badge bg-info text-dark">{request.quotation_status === 'Pending BH Approval' ? 'Pending Deviation Approval' : request.quotation_status}</span>
+                        ) : (
+                          <span className="badge bg-secondary">None</span>
+                        )}
+                      </td>
+                      <td>{statusLabel(request.status)}</td>
+                      <td>
+                        <Link to={`/requests/${request.request_id}`} className="btn btn-outline-primary btn-sm">
+                          Open Request
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default BookingManagement;

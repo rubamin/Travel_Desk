@@ -1,0 +1,342 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import api from '../../services/api';
+import Pagination from '../../components/admin/Pagination';
+import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
+import ProfitCenterSelect from '../../components/common/ProfitCenterSelect';
+import DateInput from '../../components/common/DateInput';
+import { formatDate } from '../../utils/dateFormat';
+import { roleLabel } from '../../utils/rbac';
+
+const emptyForm = {
+  employee_code: '',
+  employee_name: '',
+  official_email: '',
+  mobile_number: '',
+  designation: '',
+  grade: '',
+  department: '',
+  profit_center: '',
+  company_code: '',
+  plant_location: '',
+  reporting_manager_id: '',
+  business_head_id: '',
+  role: 'Employee',
+  // Admin-only. Every other screen gets just the age worked out from it.
+  date_of_birth: ''
+};
+
+// No HOD role — whoever is set as an employee's Reporting Manager approves
+// their travel requests and expense claims (Business Head if none).
+const ROLES = ['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance'];
+
+const EmployeeMaster = () => {
+  const [rows, setRows] = useState([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [search, setSearch] = useState('');
+  const [dropdown, setDropdown] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+
+  const loadEmployees = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search } });
+      setRows(response.data.rows);
+      setTotalPages(response.data.totalPages);
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to load employees.');
+    } finally {
+      setLoading(false);
+    }
+  }, [page, search]);
+
+  const loadDropdown = useCallback(async () => {
+    try {
+      const response = await api.get('/admin/employees/dropdown');
+      setDropdown(response.data.rows);
+    } catch (err) {
+      // non-fatal — form dropdowns just show empty
+    }
+  }, []);
+
+  useEffect(() => { loadEmployees(); }, [loadEmployees]);
+  useEffect(() => { loadDropdown(); }, [loadDropdown]);
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const openAddForm = () => {
+    setEditingId(null);
+    setForm(emptyForm);
+    setShowForm(true);
+  };
+
+  const openEditForm = (row) => {
+    setEditingId(row.id);
+    setForm({
+      employee_code: row.employee_code,
+      employee_name: row.employee_name,
+      official_email: row.official_email,
+      mobile_number: row.mobile_number,
+      designation: row.designation,
+      grade: row.grade,
+      department: row.department,
+      profit_center: row.profit_center,
+      company_code: row.company_code,
+      plant_location: row.plant_location,
+      reporting_manager_id: row.reporting_manager_id || '',
+      business_head_id: row.business_head_id || '',
+      role: row.role,
+      date_of_birth: row.date_of_birth || ''
+    });
+    setShowForm(true);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setMessage('');
+
+    const payload = {
+      ...form,
+      reporting_manager_id: form.reporting_manager_id || null,
+      business_head_id: form.business_head_id || null,
+      date_of_birth: form.date_of_birth || null
+    };
+
+    try {
+      if (editingId) {
+        await api.put(`/admin/employees/${editingId}`, payload);
+        setMessage('Employee updated.');
+      } else {
+        const response = await api.post('/admin/employees', payload);
+        setMessage(response.data.message);
+      }
+      setShowForm(false);
+      loadEmployees();
+      loadDropdown();
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to save employee.');
+    }
+  };
+
+  const handleEmailNewPassword = async (row) => {
+    const question = `E-mail a new temporary password to ${row.employee_name} (${row.official_email})?\n\n` +
+      'Their current password stops working and they must set their own at next sign-in.';
+    if (!window.confirm(question)) return;
+    setMessage('');
+    try {
+      const response = await api.post(`/admin/employees/${row.id}/email-password`);
+      setMessage(response.data.message);
+      loadEmployees();
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to e-mail a new password.');
+    }
+  };
+
+  const handleDeactivate = async (row) => {
+    if (!window.confirm(`Deactivate ${row.employee_name} (${row.employee_code})? This is a soft delete.`)) return;
+    try {
+      await api.delete(`/admin/employees/${row.id}`);
+      loadEmployees();
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to deactivate employee.');
+    }
+  };
+
+  return (
+    <div className="p-4">
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <h2 className="fw-bold mb-1">Employee Master</h2>
+          <p className="text-muted mb-0">MainAdmin-only directory of employees.</p>
+        </div>
+        <button className="btn btn-primary" onClick={openAddForm} type="button">+ Add Employee</button>
+      </div>
+
+      {message && <div className="alert alert-info">{message}</div>}
+
+      <BulkUploadPanel
+        title="Upload Employee Master"
+        expectedColumns="Employee Code, Employee Name, Official Email ID, Mobile Number, Designation, Grade, Department, Profit Center, Company Code, Plant / Location, Reporting Manager (approves their requests), Business Head, Role (optional), Date of Birth (optional, dd/mm/yyyy)"
+        hint="Managers can be an Employee Code or a name (e.g. Chokshi, Payal Hemil). Upload Org Master first — every Profit Center must exist there. The full master workbook can be uploaded as-is."
+        onUpload={async (file) => {
+          const formData = new FormData();
+          formData.append('file', file);
+          const response = await api.post('/admin/employees/bulk-upload', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+          });
+          return response.data;
+        }}
+        onComplete={loadEmployees}
+      />
+
+      {showForm && (
+        <form className="card shadow-sm border-0 p-4 mb-4" onSubmit={handleSubmit}>
+          <h6 className="fw-semibold mb-3">{editingId ? 'Edit Employee' : 'Add Employee'}</h6>
+          <div className="row g-3">
+            <div className="col-md-4">
+              <label className="form-label">Employee Code</label>
+              <input className="form-control" name="employee_code" value={form.employee_code} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Employee Name</label>
+              <input className="form-control" name="employee_name" value={form.employee_name} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Official Email</label>
+              <input type="email" className="form-control" name="official_email" value={form.official_email} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Mobile Number</label>
+              <input className="form-control" name="mobile_number" value={form.mobile_number} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Date of Birth</label>
+              <DateInput name="date_of_birth" value={form.date_of_birth} onChange={handleChange} />
+              <div className="form-text">Only Main Admin sees / edits this. Everyone else sees just the age (train bookings, My Profile).</div>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Designation</label>
+              <input className="form-control" name="designation" value={form.designation} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Grade</label>
+              <input className="form-control" name="grade" value={form.grade} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Department</label>
+              <input className="form-control" name="department" value={form.department} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Profit Center</label>
+              <ProfitCenterSelect name="profit_center" value={form.profit_center} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Company Code</label>
+              <input className="form-control" name="company_code" value={form.company_code} onChange={handleChange} required />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Plant Location</label>
+              <input className="form-control" name="plant_location" value={form.plant_location} onChange={handleChange} required />
+            </div>
+
+            <div className="col-md-4">
+              <label className="form-label">Reporting Manager</label>
+              <select className="form-select" name="reporting_manager_id" value={form.reporting_manager_id} onChange={handleChange}>
+                <option value="">— None —</option>
+                {dropdown.map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
+              </select>
+              <div className="form-text">Approves this employee's travel requests and expense claims (Business Head if left blank).</div>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Business Head</label>
+              <select className="form-select" name="business_head_id" value={form.business_head_id} onChange={handleChange}>
+                <option value="">— None —</option>
+                {dropdown.map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
+              </select>
+            </div>
+
+            <div className="col-md-4">
+              <label className="form-label">Role</label>
+              <select className="form-select" name="role" value={form.role} onChange={handleChange}>
+                {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {!editingId && (
+            <p className="form-text mt-3 mb-0">
+              The Official Email is the login ID. A temporary password is generated and emailed to it; the
+              employee sets their own password at first sign-in. If the email can&apos;t be sent, the employee
+              is not created.
+            </p>
+          )}
+
+          <div className="mt-3 d-flex gap-2">
+            <button className="btn btn-primary" type="submit">{editingId ? 'Save Changes' : 'Create Employee'}</button>
+            <button className="btn btn-outline-secondary" type="button" onClick={() => setShowForm(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+
+      <div className="card border-0 shadow-sm">
+        <div className="card-body">
+          <div className="d-flex justify-content-between align-items-center mb-3">
+            <input
+              className="form-control"
+              style={{ maxWidth: '320px' }}
+              placeholder="Search by code, name, or email..."
+              value={search}
+              onChange={(e) => { setPage(1); setSearch(e.target.value); }}
+            />
+            {loading && <span className="text-muted small">Loading...</span>}
+          </div>
+
+          <div className="table-responsive">
+            <table className="table table-hover align-middle">
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Date of Birth</th>
+                  <th>Reporting Manager</th>
+                  <th>Business Head</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id} className={row.is_active ? '' : 'text-muted'}>
+                    <td>{row.employee_code}</td>
+                    <td>{row.employee_name}</td>
+                    <td>{row.official_email}</td>
+                    <td>{roleLabel(row.role)}</td>
+                    <td>
+                      {row.date_of_birth ? formatDate(row.date_of_birth) : '—'}
+                      {row.age_years !== null && row.age_years !== undefined && <div className="small text-muted">{row.age_years} yrs</div>}
+                    </td>
+                    <td>{row.reporting_manager_name || '—'}</td>
+                    <td>{row.business_head_name || '—'}</td>
+                    <td>
+                      <span className={`badge ${row.is_active ? 'bg-success' : 'bg-secondary'}`}>
+                        {row.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                      {row.must_change_password ? (
+                        <span className="badge bg-warning text-dark ms-1">Password not set yet</span>
+                      ) : null}
+                    </td>
+                    <td className="text-end">
+                      <button className="btn btn-sm btn-outline-primary me-2" onClick={() => openEditForm(row)} type="button">Edit</button>
+                      {row.is_active === true || row.is_active === 1 ? (
+                        <>
+                          <button className="btn btn-sm btn-outline-secondary me-2" onClick={() => handleEmailNewPassword(row)} type="button">E-mail new password</button>
+                          <button className="btn btn-sm btn-outline-danger" onClick={() => handleDeactivate(row)} type="button">Deactivate</button>
+                        </>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && !loading && (
+                  <tr><td colSpan={9} className="text-center text-muted py-4">No employees found.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default EmployeeMaster;

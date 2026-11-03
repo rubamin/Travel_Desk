@@ -1,0 +1,1110 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import EmployeeTypeahead from '../components/booking/EmployeeTypeahead';
+import JourneyLegForm from '../components/booking/JourneyLegForm';
+import HotelSubForm, { emptyHotel } from '../components/booking/HotelSubForm';
+import CarsAddOnForm, { emptyCar } from '../components/booking/CarsAddOnForm';
+import FileDropzone from '../components/booking/FileDropzone';
+import ApprovalRoutePanel from '../components/booking/ApprovalRoutePanel';
+import GroupMembersForm, { GroupTravelerDetails, groupTravelerDetailsError, emptyMember, isMemberComplete } from '../components/booking/GroupMembersForm';
+import ProfitCenterSelect from '../components/common/ProfitCenterSelect';
+import { formatDate, formatTime } from '../utils/dateFormat';
+import { daysBetween, deriveTripDates } from '../utils/tripDates';
+import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
+
+/**
+ * STEP STRUCTURE (redesigned — was a flat 5 steps for every booking type):
+ *
+ *   1. Booking For
+ *   2. Trip & Booking Details — request type, trip type, journey legs,
+ *      the optional local Car/Cab add-on (Train & Flight bookings only),
+ *      hotel, budget, visa/advance/passport/gift toggles, business
+ *      justification, and attachments — everything that used to be
+ *      spread across the old "Request Type" / "Trip Details" /
+ *      "Additional Info" steps, now in one step.
+ *   3. International Flight Details — ONLY inserted when request_type
+ *      is "Flight-International". Skipped entirely for Car, Train, and
+ *      Flight-Domestic, which go straight from step 2 to Review.
+ *   4 (or 3 for non-international). Review & Submit.
+ *
+ * So a normal booking is a clean 3-step flow, and choosing an
+ * international flight in step 2 transparently inserts the 4th step the
+ * moment it's selected — nothing extra to configure, the step list
+ * below is just computed from the current request_type on every render.
+ */
+const baseSteps = ['Booking For', 'Trip & Booking Details'];
+const reviewStep = 'Review & Submit';
+
+// `profile` (self or target) pre-fills the saved Frequent Flyer Number
+// — still fully editable per request. (Seat / Meal / Class preferences
+// are no longer collected.)
+// Name as per Aadhaar (My Profile) pre-fills the train booking name.
+const aadhaarNameOf = (profile) => profile?.name_as_per_aadhaar || '';
+
+// Age comes from the traveler's Date of Birth (Main Admin keeps it; the
+// DOB itself is never sent to this screen — only the age).
+const ageOf = (profile) => (profile?.age_years === null || profile?.age_years === undefined ? '' : String(profile.age_years));
+
+const emptyLeg = (profile) => ({
+  from_city: '', to_city: '', pickup_address: '', drop_address: '',
+  departure_datetime: '', arrival_datetime: '',
+  frequent_flyer_number: profile?.frequent_flyer_number || '',
+  age_years: ageOf(profile), booking_name_aadhaar: aadhaarNameOf(profile), remarks: ''
+});
+
+// A new car booking starts as Vadodara -> Halol (see utils/carCities.js).
+const emptyCarLeg = (profile) => ({ ...emptyLeg(profile), from_city: CAR_DEFAULT_FROM, to_city: CAR_DEFAULT_TO });
+
+// Advance for international trips: how the traveler wants it. Saved in
+// advance_remarks as "Cash Currency, Card — <remarks>".
+const ADVANCE_MODES = [['advance_cash', 'Cash Currency'], ['advance_card', 'Card']];
+const advanceRemarksText = (form) => {
+  const modes = ADVANCE_MODES.filter(([key]) => form[key]).map(([, label]) => label).join(', ');
+  return [modes, form.advance_remarks.trim()].filter(Boolean).join(' — ');
+};
+
+/**
+ * Route auto-fill:
+ *  - Round Trip: Journey 2 = Journey 1 reversed (From <-> To, and for
+ *    cars Pickup <-> Drop), kept in step while Journey 1 is edited.
+ *  - "+ Add Journey" (Round Trip / Multi-city) / "+ Add Car": the new
+ *    one starts where the last one ended (From = previous To) and heads
+ *    back to where Journey 1 started (To = Journey 1 From).
+ *    When the last one already returns to the start (Round Trip
+ *    A → B, B → A), the new one takes over the return: Journey 3 =
+ *    Journey 2's From → Journey 1's From (B → A). Changing Journey 2's
+ *    To (B → C) then carries into Journey 3's From (C → A).
+ * Every auto-filled field stays editable; once the user changes it by
+ * hand it is no longer overwritten.
+ */
+const continueFrom = (legs, profile) => {
+  const first = legs[0] || {};
+  const last = legs[legs.length - 1] || {};
+  const returns = (endField, startField) => legs.length > 1 && last[endField] && last[endField] === first[startField];
+  return {
+    ...emptyLeg(profile),
+    from_city: (returns('to_city', 'from_city') ? last.from_city : last.to_city) || '',
+    to_city: first.from_city || '',
+    pickup_address: (returns('drop_address', 'pickup_address') ? last.pickup_address : last.drop_address) || '',
+    drop_address: first.pickup_address || ''
+  };
+};
+
+const ROUTE_LINKS = [
+  // [field on the later leg, field on the earlier leg it follows, same field on the earlier leg]
+  ['from_city', 'to_city', 'from_city'],
+  ['pickup_address', 'drop_address', 'pickup_address']
+];
+
+/** After leg `index` changed from `oldLeg` to `newLeg`, carry the change into linked legs. */
+function propagateRoute(legs, index, oldLeg, newLeg) {
+  const next = legs.map((l) => ({ ...l }));
+  const follows = (value, oldSource) => !value || value === oldSource;
+  // The leg right after this one starts where this one ends (or still
+  // holds the copy continueFrom gave it when this one was the return).
+  if (next[index + 1]) {
+    ROUTE_LINKS.forEach(([laterField, earlierField, sameField]) => {
+      const value = next[index + 1][laterField];
+      if (oldLeg[earlierField] !== newLeg[earlierField]
+        && (follows(value, oldLeg[earlierField]) || value === oldLeg[sameField])) {
+        next[index + 1][laterField] = newLeg[earlierField];
+      }
+    });
+  }
+  // Round Trip / the last leg of a route: ends where Journey 1 started.
+  if (index === 0 && next.length > 1) {
+    const lastIdx = next.length - 1;
+    [['to_city', 'from_city'], ['drop_address', 'pickup_address']].forEach(([laterField, firstField]) => {
+      if (oldLeg[firstField] !== newLeg[firstField] && follows(next[lastIdx][laterField], oldLeg[firstField])) {
+        next[lastIdx][laterField] = newLeg[firstField];
+      }
+    });
+  }
+  return next;
+}
+
+// Aadhaar copy is only needed for flights (mirrors the backend rule).
+const AADHAAR_REQUIRED_TYPES = ['Flight-Domestic', 'Flight-International'];
+
+
+const initialFormState = {
+  booking_for: 'Self',
+  target_employee_id: null,
+  visitor_name: '',
+  visitor_mobile: '',
+  remarks: '',
+  // Group Booking: companions travelling with the requester (max 10).
+  // The approver is resolved by the backend from all travelers (senior-
+  // most Reporting Manager, up to the Business Head) — except when a
+  // Business Head travels: then the requester picks the approving
+  // Business Head (selected_business_head_id).
+  members: [],
+  selected_business_head_id: null,
+  // Group Booking: the requester's own per-person data (Traveler 1 in
+  // the Traveler Details table). Copied onto every journey on submit;
+  // the requester's passport number lives in passport_remarks as for
+  // any other international booking.
+  requester_traveler: { age_years: '', booking_name_aadhaar: '', frequent_flyer_number: '' },
+  profit_center: '',
+  request_type: 'Car',
+  trip_type: 'One-way',
+  legs: [emptyCarLeg()],
+  // No separate Trip Start / End Date any more — every journey, car and
+  // hotel has its own start + end, and the trip dates are calculated
+  // from them (see deriveTripDates in utils/tripDates.js).
+  // Cars on top of a Train / Flight booking — as many as needed
+  // (saved to tbl_travel_request_cars). Car bookings add cars as
+  // journeys instead.
+  car_required: false,
+  cars: [emptyCar()],
+  // One or more hotels (several allowed on Round Trip / Multi-city).
+  hotel_required: false,
+  hotels: [emptyHotel()],
+  budget_amount: '',
+  visa_required: false,
+  visa_remarks: '',
+  advance_required: false,
+  advance_cash: false,
+  advance_card: false,
+  advance_remarks: '',
+  passport_required: false,
+  passport_remarks: '',
+  gift_required: false,
+  gift_remarks: '',
+  special_requirement: '',
+  special_requirement_amount: '',
+  business_justification: ''
+};
+
+const BOOKING_FOR_OPTIONS = ['Self', 'On Behalf Of', 'Visitor', 'Group'];
+
+const BookTravel = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+
+  const [step, setStep] = useState(1);
+  const [form, setForm] = useState(initialFormState);
+  const [selfProfile, setSelfProfile] = useState(null);
+  const [targetProfile, setTargetProfile] = useState(null);
+  const [aadhaarFiles, setAadhaarFiles] = useState([]);
+  const [extraFiles, setExtraFiles] = useState([]);
+  const [passportFiles, setPassportFiles] = useState([]);
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
+  // Group: a Business Head is among the travelers (from the route preview).
+  const [groupRoute, setGroupRoute] = useState({ businessHeadTravelling: false, businessHeadPicked: false });
+
+  const isInternational = form.request_type === 'Flight-International';
+  const isGroup = form.booking_for === 'Group';
+  const isFlightRequest = form.request_type === 'Flight-Domestic' || isInternational;
+  const aadhaarRequired = AADHAAR_REQUIRED_TYPES.includes(form.request_type);
+  const tripDates = useMemo(() => deriveTripDates(form), [form]);
+  // Car add-on and Hotel are offered for Train and Domestic Flight only —
+  // not for Car bookings or International flights.
+  const needsCarAddOnOption = form.request_type === 'Train' || form.request_type === 'Flight-Domestic';
+  const showHotelOption = needsCarAddOnOption;
+
+  const stepLabels = useMemo(
+    () => (isInternational ? [...baseSteps, 'International Flight Details', reviewStep] : [...baseSteps, reviewStep]),
+    [isInternational]
+  );
+  const totalSteps = stepLabels.length;
+
+  // If the request type changes such that the current step no longer
+  // exists (e.g. switching away from Flight-International while sitting
+  // on the now-removed "International Flight Details" step / Review),
+  // pull the step back in range instead of showing a blank page.
+  useEffect(() => {
+    setStep((prev) => Math.min(prev, totalSteps));
+  }, [totalSteps]);
+
+  // Load the logged-in user's own profile once, for Self/Visitor auto-fill.
+  useEffect(() => {
+    if (!user?.userId) return;
+    api.get(`/employees/${user.userId}/profile`).then((response) => {
+      setSelfProfile(response.data.profile);
+      setForm((prev) => (prev.booking_for === 'Self' || prev.booking_for === 'Group' ? { ...prev, profit_center: response.data.profile.profit_center || '' } : prev));
+    }).catch(() => {});
+  }, [user]);
+
+  const activeProfile = form.booking_for === 'On Behalf Of' ? targetProfile : selfProfile;
+  // Whose personal details (age, Aadhaar name, FF no., passport) pre-fill
+  // the journeys: the traveler — never the booker's own for a Visitor.
+  const travelerProfile = form.booking_for === 'Visitor' ? null : activeProfile;
+  const ageLocked = Boolean(travelerProfile && ageOf(travelerProfile) !== '');
+  // Auto-fetched from My Profile > Saved Travel Preferences (see
+  // MyProfile.jsx) instead of requiring the file be re-uploaded on
+  // every booking — whichever profile governs this trip (self or the
+  // on-behalf target) is whose saved copy applies.
+  const savedAadhaar = activeProfile?.savedDocuments?.find((d) => d.document_type === 'Aadhaar') || null;
+  const [useSavedAadhaar, setUseSavedAadhaar] = useState(true);
+
+  // Backfill the saved Frequent Flyer Number into any legs that don't have it yet
+  // (covers the profile arriving slightly after the first empty leg was
+  // created) — never overwrites something the user already typed.
+  useEffect(() => {
+    if (!travelerProfile) return;
+    const age = ageOf(travelerProfile);
+    setForm((prev) => ({
+      ...prev,
+      legs: prev.legs.map((leg) => ({
+        ...leg,
+        frequent_flyer_number: leg.frequent_flyer_number || travelerProfile.frequent_flyer_number || '',
+        booking_name_aadhaar: leg.booking_name_aadhaar || aadhaarNameOf(travelerProfile),
+        // Age from the Date of Birth always wins (it can't be typed over).
+        age_years: age || leg.age_years
+      })),
+      requester_traveler: {
+        ...prev.requester_traveler,
+        age_years: ageOf(selfProfile) || prev.requester_traveler.age_years,
+        booking_name_aadhaar: prev.requester_traveler.booking_name_aadhaar || aadhaarNameOf(selfProfile) || selfProfile?.employee_name || ''
+      },
+      // Passport number from the traveler's My Profile.
+      passport_remarks: prev.passport_remarks || travelerProfile.passport_number || ''
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [travelerProfile]);
+
+  const updateField = (name, value) => setForm((prev) => ({ ...prev, [name]: value }));
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    updateField(name, type === 'checkbox' ? checked : value);
+  };
+
+  // Profit Center: Self -> own Employee Master value, On Behalf Of ->
+  // the selected employee's value (both display-only; the server uses
+  // the same values regardless of what's sent), Visitor -> picked from
+  // the Org Master dropdown.
+  const handleBookingForChange = (value) => {
+    setForm((prev) => ({
+      ...prev,
+      booking_for: value,
+      target_employee_id: null,
+      visitor_name: '',
+      visitor_mobile: '',
+      members: value === 'Group' ? [emptyMember()] : [],
+      requester_traveler: {
+        age_years: ageOf(selfProfile),
+        booking_name_aadhaar: aadhaarNameOf(selfProfile) || selfProfile?.employee_name || '',
+        frequent_flyer_number: selfProfile?.frequent_flyer_number || ''
+      },
+      // Traveler changed -> drop the previous traveler's personal details;
+      // the new traveler's profile fills them in again.
+      legs: prev.legs.map((leg) => ({
+        ...leg,
+        age_years: value === 'Self' || value === 'Group' ? ageOf(selfProfile) : '',
+        booking_name_aadhaar: value === 'Self' || value === 'Group' ? aadhaarNameOf(selfProfile) : '',
+        frequent_flyer_number: value === 'Self' || value === 'Group' ? (selfProfile?.frequent_flyer_number || '') : ''
+      })),
+      passport_remarks: value === 'Self' || value === 'Group' ? (selfProfile?.passport_number || '') : '',
+      // Pre-filled with the requester's own profit center; can be changed
+      // from the Org Master dropdown for every booking type.
+      profit_center: value === 'On Behalf Of' ? '' : (selfProfile?.profit_center || prev.profit_center || '')
+    }));
+    setTargetProfile(null);
+  };
+
+  const handleEmployeeSelect = (employee) => {
+    setForm((prev) => ({ ...prev, target_employee_id: employee.id }));
+    api.get(`/employees/${employee.id}/profile`).then((response) => {
+      setTargetProfile(response.data.profile);
+      setForm((prev) => ({
+        ...prev,
+        profit_center: response.data.profile.profit_center || '',
+        legs: prev.legs.map((leg) => ({ ...leg, age_years: '', booking_name_aadhaar: '', frequent_flyer_number: '' })),
+        passport_remarks: ''
+      }));
+    });
+  };
+
+  const handleRequestTypeChange = (value) => {
+    setForm((prev) => ({
+      ...prev,
+      request_type: value,
+      trip_type: value === 'Car' ? 'One-way' : prev.trip_type,
+      legs: value === 'Car'
+        ? [emptyCarLeg(travelerProfile)]
+        : prev.trip_type === 'One-way'
+          ? [emptyLeg(travelerProfile)]
+          : Array.from({ length: prev.legs.length || 1 }, () => emptyLeg(travelerProfile)),
+      passport_remarks: value === 'Flight-International' ? (prev.passport_remarks || travelerProfile?.passport_number || '') : prev.passport_remarks,
+      // Car add-on and Hotel only for Train / Domestic Flight bookings.
+      car_required: value === 'Train' || value === 'Flight-Domestic' ? prev.car_required : false,
+      hotel_required: value === 'Train' || value === 'Flight-Domestic' ? prev.hotel_required : false,
+      // No Special Requirement on Car bookings.
+      special_requirement: value === 'Car' ? '' : prev.special_requirement,
+      // International flights always require visa + passport info.
+      visa_required: value === 'Flight-International' ? true : prev.visa_required,
+      passport_required: value === 'Flight-International' ? true : prev.passport_required,
+      special_requirement_amount: value === 'Flight-International' ? prev.special_requirement_amount : ''
+    }));
+  };
+
+  const handleTripTypeChange = (value) => {
+    let legCount = 1;
+    if (value === 'Round-trip') legCount = 2;
+    if (value === 'Multi-city') legCount = 2;
+    setForm((prev) => {
+      // Keep what's already typed in Journey 1; Journey 2 follows it
+      // (Round Trip: reversed; Multi-city: starts where Journey 1 ends).
+      const first = prev.legs[0] || emptyLeg(travelerProfile);
+      const legs = [first];
+      while (legs.length < legCount) legs.push(continueFrom(legs, travelerProfile));
+      if (value === 'Multi-city' && legs[1]) legs[1].to_city = '';
+      return {
+      ...prev,
+      trip_type: value,
+      legs,
+      // Several hotels only on Round Trip / Multi-city.
+      hotels: value === 'One-way' ? prev.hotels.slice(0, 1) : prev.hotels
+      };
+    });
+  };
+
+  const updateLeg = (index, updatedLeg) => {
+    setForm((prev) => {
+      const replaced = prev.legs.map((leg, i) => (i === index ? updatedLeg : leg));
+      return { ...prev, legs: propagateRoute(replaced, index, prev.legs[index], updatedLeg) };
+    });
+  };
+  const addLeg = () => setForm((prev) => ({ ...prev, legs: [...prev.legs, continueFrom(prev.legs, travelerProfile)] }));
+  const removeLeg = (index) => setForm((prev) => ({ ...prev, legs: prev.legs.filter((_, i) => i !== index) }));
+
+  const canGoNextFromStep1 = useMemo(() => {
+    // Profit Center is picked for every booking type — HR approval is routed by it.
+    if (!form.profit_center) return false;
+    if (form.booking_for === 'On Behalf Of') return Boolean(form.target_employee_id) && Boolean(form.remarks);
+    if (form.booking_for === 'Visitor') return Boolean(form.visitor_name) && /^\d{10}$/.test(form.visitor_mobile) && Boolean(form.remarks);
+    if (form.booking_for === 'Group') {
+      return form.members.length > 0 && form.members.every(isMemberComplete)
+        && (!groupRoute.businessHeadTravelling || groupRoute.businessHeadPicked);
+    }
+    return true;
+  }, [form.booking_for, form.target_employee_id, form.visitor_name, form.visitor_mobile, form.remarks, form.profit_center, form.members, groupRoute]);
+
+  // Shown under the disabled Next button so it's clear what's missing.
+  const step1Hint = useMemo(() => {
+    if (!form.profit_center) return 'Select a Profit Center.';
+    if (form.booking_for !== 'Group') return '';
+    if (form.members.length === 0) return 'Add at least one more traveler.';
+    const incomplete = form.members.findIndex((m) => !isMemberComplete(m));
+    if (incomplete >= 0) return `Complete Traveler ${incomplete + 2}'s details.`;
+    if (groupRoute.businessHeadTravelling && !groupRoute.businessHeadPicked) return 'A Business Head is travelling — select the Business Head who will approve.';
+    return '';
+  }, [form.booking_for, form.members, form.profit_center, groupRoute]);
+
+  const groupMemberEmployeeIds = form.members.map((m) => m.employee_id).filter(Boolean);
+
+  // Step 2 checks that are easy to get wrong — the server re-checks all of these.
+  // Every service has its own start and end; the end can't be before the start.
+  const step2Error = () => {
+    const isCar = form.request_type === 'Car';
+    const legLabel = (i) => (isCar ? `Car ${i + 1}` : `Journey ${i + 1}`);
+    for (let i = 0; i < form.legs.length; i += 1) {
+      const leg = form.legs[i];
+      if (!leg.departure_datetime || !leg.arrival_datetime) {
+        return isCar ? `${legLabel(i)}: enter pickup (start) and drop (end) date/time.` : `${legLabel(i)}: enter departure (start) and arrival (end) date/time.`;
+      }
+      if (leg.arrival_datetime < leg.departure_datetime) {
+        return isCar ? `${legLabel(i)}: drop (end) cannot be before pickup (start).` : `${legLabel(i)}: arrival cannot be before departure.`;
+      }
+    }
+    if (form.hotel_required) {
+      for (let i = 0; i < form.hotels.length; i += 1) {
+        const h = form.hotels[i];
+        const label = form.hotels.length > 1 ? `Hotel ${i + 1}` : 'Hotel';
+        if (!h.arrival_datetime || !h.departure_datetime) return `${label}: enter check-in (start) and check-out (end).`;
+        if (h.departure_datetime <= h.arrival_datetime) return `${label}: check-out must be after check-in.`;
+        const maxNights = daysBetween(h.arrival_datetime, h.departure_datetime);
+        if (h.stay_nights !== '' && Number(h.stay_nights) > maxNights) return `${label}: Stay Nights can't be more than ${maxNights}.`;
+        if (h.stay_days !== '' && Number(h.stay_days) > maxNights + 1) return `${label}: Stay Days can't be more than ${maxNights + 1}.`;
+      }
+    }
+    if (form.car_required) {
+      for (let i = 0; i < form.cars.length; i += 1) {
+        const c = form.cars[i];
+        if (!c.pickup_address || !c.drop_address || !c.pickup_datetime || !c.drop_datetime) {
+          return `Car ${i + 1}: enter pickup address, drop address, pickup (start) and drop (end) date/time.`;
+        }
+        if (c.drop_datetime < c.pickup_datetime) return `Car ${i + 1}: drop (end) cannot be before pickup (start).`;
+      }
+    }
+    if (isInternational && form.advance_required && !form.advance_cash && !form.advance_card) {
+      return 'Advance Required: tick Cash Currency and/or Card.';
+    }
+    return '';
+  };
+
+  // Next / Back and the step tabs at the top all land here. Moving
+  // forward checks every step passed on the way; the page scrolls back
+  // to the top so the new step is seen from its start.
+  const goToStep = (target) => {
+    setError('');
+    let next = Math.max(1, Math.min(target, totalSteps));
+    if (next > step) {
+      if (step <= 1 && !canGoNextFromStep1) {
+        next = 1;
+        setError(step1Hint || 'Complete the Booking For details first.');
+      } else if (step <= 2 && next > 2) {
+        const problem = step2Error();
+        if (problem) { next = 2; setError(problem); }
+      }
+    }
+    setStep(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const goNext = () => goToStep(step + 1);
+  const goBack = () => goToStep(step - 1);
+
+  const buildRequestData = (isDraft) => {
+    return {
+      booking_for: form.booking_for,
+      target_employee_id: form.target_employee_id,
+      visitor_name: form.visitor_name || null,
+      visitor_mobile: form.visitor_mobile || null,
+      remarks: form.remarks || null,
+      profit_center: form.profit_center,
+      selected_business_head_id: isGroup && groupRoute.businessHeadTravelling ? form.selected_business_head_id : null,
+      members: isGroup
+        ? form.members.map((m) => ({
+          member_type: m.member_type,
+          employee_id: m.member_type === 'Employee' ? m.employee_id : null,
+          member_name: m.member_type === 'Visitor' ? m.member_name.trim() : m.member_name,
+          mobile_number: m.member_type === 'Visitor' ? m.mobile_number : null,
+          age_years: form.request_type === 'Train' ? (m.age_years || null) : null,
+          booking_name_aadhaar: form.request_type === 'Train' ? (m.booking_name_aadhaar || null) : null,
+          frequent_flyer_number: isFlightRequest ? (m.frequent_flyer_number || null) : null,
+          passport_number: isInternational ? (m.passport_number || null) : null,
+          remarks: m.remarks || null
+        }))
+        : [],
+      request_type: form.request_type,
+      trip_type: form.trip_type,
+      // Group: the per-person fields on each journey are the requester's
+      // values from the Traveler Details table (everyone else's are on
+      // `members`).
+      legs: isGroup
+        ? form.legs.map((leg) => ({
+          ...leg,
+          age_years: form.request_type === 'Train' ? form.requester_traveler.age_years : '',
+          booking_name_aadhaar: form.request_type === 'Train' ? form.requester_traveler.booking_name_aadhaar : '',
+          frequent_flyer_number: isFlightRequest ? form.requester_traveler.frequent_flyer_number : ''
+        }))
+        : form.legs,
+      // Informational only — the server calculates these itself.
+      trip_start_date: tripDates.start || null,
+      trip_end_date: tripDates.end || null,
+      hotel_required: showHotelOption && form.hotel_required,
+      hotels: showHotelOption && form.hotel_required ? form.hotels : [],
+      car_required: needsCarAddOnOption && form.car_required,
+      cars: needsCarAddOnOption && form.car_required ? form.cars : [],
+      budget_amount: form.budget_amount || null,
+      visa_required: form.visa_required,
+      visa_remarks: form.visa_remarks || null,
+      advance_required: form.advance_required,
+      advance_remarks: form.advance_required ? (advanceRemarksText(form) || null) : null,
+      passport_required: form.passport_required,
+      passport_remarks: form.passport_remarks || null,
+      gift_required: form.gift_required,
+      gift_remarks: form.gift_remarks || null,
+      special_requirement: form.request_type === 'Car' ? null : (form.special_requirement || null),
+      // Only international flights carry a Special Requirement Amount.
+      special_requirement_amount: isInternational ? (form.special_requirement_amount || null) : null,
+      business_justification: form.business_justification || null,
+      use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0),
+      isDraft
+    };
+  };
+
+  const handleSubmit = async (isDraft = false) => {
+    setError('');
+
+    if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !(savedAadhaar && useSavedAadhaar)) {
+      setError('Aadhaar Card copy is mandatory for flight bookings (Trip & Booking Details).');
+      return;
+    }
+    if (!isDraft && isInternational && !form.passport_remarks) {
+      setError('Passport number is mandatory for international flight bookings.');
+      return;
+    }
+    if (!form.profit_center) {
+      setError('Select a Profit Center (Booking For step).');
+      return;
+    }
+    const tripProblem = step2Error();
+    if (tripProblem) {
+      setError(`${tripProblem} (Trip & Booking Details)`);
+      return;
+    }
+    if (!isDraft && isGroup) {
+      const travelerError = groupTravelerDetailsError(
+        form.request_type,
+        { ...form.requester_traveler, passport_number: form.passport_remarks },
+        form.members
+      );
+      if (travelerError) {
+        setError(`${travelerError} (Trip & Booking Details → Traveler Details)`);
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const formData = new FormData();
+      formData.append('requestData', JSON.stringify(buildRequestData(isDraft)));
+      if (aadhaarRequired && aadhaarFiles[0]) formData.append('aadhaar', aadhaarFiles[0]);
+      extraFiles.forEach((file) => formData.append('attachments', file));
+      passportFiles.forEach((file) => formData.append('attachments', file));
+
+      const response = await api.post('/requests', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      setResult(response.data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to submit travel request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (result) {
+    return (
+      <div className="p-4">
+        {result.policyDeviation && (
+          <div className="alert alert-warning fw-semibold">
+            Policy Deviation — Business Head approval required
+          </div>
+        )}
+        <div className="alert alert-success">
+          {result.message} Request ID: #{result.requestId}.
+          {result.approver && <div>Routed to {result.approver.name} ({result.approver.level}) for approval.</div>}
+        </div>
+        <button className="btn btn-primary" onClick={() => navigate(`/requests/${result.requestId}`)} type="button">
+          View Request
+        </button>
+        <button
+          className="btn btn-outline-secondary ms-2"
+          onClick={() => { setResult(null); setForm({ ...initialFormState, profit_center: selfProfile?.profit_center || '' }); setStep(1); setAadhaarFiles([]); setExtraFiles([]); setPassportFiles([]); }}
+          type="button"
+        >
+          Book Another
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-4">
+      <h2 className="fw-bold mb-1">Book Travel</h2>
+      <p className="text-muted mb-4">Car, Train, Domestic, and International Flight bookings — for yourself, on behalf of someone, a visitor, or a group.</p>
+
+      <ul className="nav nav-pills mb-4">
+        {stepLabels.map((label, index) => (
+          <li className="nav-item" key={label}>
+            <button type="button" className={`nav-link ${step === index + 1 ? 'active' : ''}`} onClick={() => goToStep(index + 1)}>
+              {index + 1}. {label}
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {error && <div className="alert alert-danger">{error}</div>}
+
+      <div className="card shadow-sm border-0 p-4">
+        {/* Step 1 — Booking For */}
+        {step === 1 && (
+          <div className="row g-3">
+            <div className="col-12">
+              <label className="form-label d-block">Booking For</label>
+              <div className="d-flex gap-4">
+                {BOOKING_FOR_OPTIONS.map((option) => (
+                  <div className="form-check" key={option}>
+                    <input
+                      className="form-check-input"
+                      type="radio"
+                      name="booking_for"
+                      id={`bf-${option}`}
+                      checked={form.booking_for === option}
+                      onChange={() => handleBookingForChange(option)}
+                    />
+                    <label className="form-check-label" htmlFor={`bf-${option}`}>{option === 'Group' ? 'Group Booking' : option}</label>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {form.booking_for === 'Self' && selfProfile && (
+              <div className="col-12">
+                <div className="row g-3">
+                  <div className="col-md-4"><label className="form-label">Employee ID</label><input className="form-control" value={selfProfile.employee_code} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Name</label><input className="form-control" value={selfProfile.employee_name} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={selfProfile.designation} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Business Head</label><input className="form-control" value={selfProfile.business_head_name || '—'} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Email</label><input className="form-control" value={selfProfile.official_email} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Mobile</label><input className="form-control" value={selfProfile.mobile_number} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Manager</label><input className="form-control" value={selfProfile.reporting_manager_name || '—'} disabled /></div>
+                  <div className="col-md-4">
+                    <label className="form-label">Profit Center <span className="text-danger">*</span></label>
+                    <ProfitCenterSelect name="profit_center" value={form.profit_center} onChange={handleChange} required />
+                    <div className="form-text">Pre-filled from your Employee Master record — change it if this trip is charged elsewhere. Admin / HR approval follows this profit center.</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {form.booking_for === 'On Behalf Of' && (
+              <div className="col-12">
+                <label className="form-label">Select Employee</label>
+                <div className="form-text mb-2">Only employees with the role MD or Business Head can be selected as the traveler for an on-behalf booking.</div>
+                <EmployeeTypeahead onSelect={handleEmployeeSelect} placeholder="Search MD / Business Head by name, code, or email..." />
+                {targetProfile && (
+                  <div className="row g-3 mt-2">
+                    <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={targetProfile.designation} disabled /></div>
+                    <div className="col-md-4"><label className="form-label">Business Head</label><input className="form-control" value={targetProfile.business_head_name || '—'} disabled /></div>
+                    <div className="col-md-4"><label className="form-label">Manager</label><input className="form-control" value={targetProfile.reporting_manager_name || '—'} disabled /></div>
+                  </div>
+                )}
+                <div className="row g-3 mt-1">
+                  <div className="col-md-4">
+                    <label className="form-label">Profit Center <span className="text-danger">*</span></label>
+                    <ProfitCenterSelect name="profit_center" value={form.profit_center} onChange={handleChange} required />
+                    <div className="form-text">Pre-filled from the selected employee's record. Admin / HR approval follows this profit center.</div>
+                  </div>
+                </div>
+                <div className="mt-2">
+                  <label className="form-label">Remarks <span className="text-danger">*</span></label>
+                  <input className="form-control" name="remarks" value={form.remarks} onChange={handleChange} required />
+                </div>
+              </div>
+            )}
+
+            {form.booking_for === 'Group' && (
+              <div className="col-12">
+                <div className="alert alert-info small mb-3">
+                  Book one trip for you and up to 10 others — colleagues or visitors — travelling together on the same journey.
+                  The approver is decided automatically from everyone travelling — the senior-most Reporting Manager among the travelers (up to the Business Head).
+                </div>
+
+                <GroupMembersForm
+                  requesterName={selfProfile ? `${selfProfile.employee_name} (${selfProfile.employee_code})` : ''}
+                  members={form.members}
+                  onChange={(members) => updateField('members', members)}
+                />
+
+                <hr />
+
+                <div className="row g-3">
+                  <div className="col-md-8">
+                    <ApprovalRoutePanel
+                      profile={selfProfile}
+                      requestType={form.request_type || 'Car'}
+                      isGroup
+                      memberEmployeeIds={groupMemberEmployeeIds}
+                      businessHeadId={form.selected_business_head_id}
+                      onBusinessHeadChange={(id) => updateField('selected_business_head_id', id)}
+                      onPreview={setGroupRoute}
+                    />
+                  </div>
+                  <div className="col-md-4">
+                    <label className="form-label">Profit Center <span className="text-danger">*</span></label>
+                    <ProfitCenterSelect name="profit_center" value={form.profit_center} onChange={handleChange} required />
+                    <div className="form-text">Admin / HR approval follows this profit center.</div>
+                  </div>
+                  <div className="col-12">
+                    <label className="form-label">Remarks</label>
+                    <input className="form-control" name="remarks" value={form.remarks} onChange={handleChange} placeholder="Optional — e.g. purpose of the group visit" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {form.booking_for === 'Visitor' && (
+              <div className="col-12">
+                <div className="row g-3">
+                  <div className="col-md-4">
+                    <label className="form-label">Visitor Name</label>
+                    <input className="form-control" name="visitor_name" value={form.visitor_name} onChange={handleChange} required />
+                  </div>
+                  <div className="col-md-4">
+                    <label className="form-label">Mobile Number</label>
+                    <input className="form-control" name="visitor_mobile" value={form.visitor_mobile} onChange={handleChange} placeholder="10 digits" required />
+                    {form.visitor_mobile && !/^\d{10}$/.test(form.visitor_mobile) && (
+                      <div className="text-danger small">Must be exactly 10 digits.</div>
+                    )}
+                  </div>
+                  <div className="col-md-4">
+                    <label className="form-label">Profit Center <span className="text-danger">*</span></label>
+                    <ProfitCenterSelect name="profit_center" value={form.profit_center} onChange={handleChange} required />
+                    <div className="form-text">Admin / HR approval follows this profit center.</div>
+                  </div>
+                  <div className="col-12">
+                    <label className="form-label">Remarks <span className="text-danger">*</span></label>
+                    <input className="form-control" name="remarks" value={form.remarks} onChange={handleChange} required />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Step 2 — Trip & Booking Details (request type, trip type, legs,
+            car/cab add-on, hotel, budget, compliance toggles, justification,
+            attachments) — everything a non-international booking needs. */}
+        {step === 2 && (
+          <div className="row g-3">
+            <div className="col-md-6">
+              <label className="form-label">Request Type</label>
+              <select className="form-select" value={form.request_type} onChange={(e) => handleRequestTypeChange(e.target.value)}>
+                <option value="Car">Car</option>
+                <option value="Train">Train</option>
+                <option value="Flight-Domestic">Flight (Domestic)</option>
+                <option value="Flight-International">Flight (International)</option>
+              </select>
+              {isInternational && (
+                <div className="form-text text-primary fw-semibold">
+                  An extra "International Flight Details" step has been added below for passport &amp; visa info.
+                </div>
+              )}
+            </div>
+
+            {form.request_type !== 'Car' && (
+              <div className="col-md-6">
+                <label className="form-label">Trip Type</label>
+                <select className="form-select" value={form.trip_type} onChange={(e) => handleTripTypeChange(e.target.value)}>
+                  <option value="One-way">One-way</option>
+                  <option value="Round-trip">Round Trip</option>
+                  <option value="Multi-city">Multi-city</option>
+                </select>
+              </div>
+            )}
+
+            <div className="col-12">
+              <hr />
+              <h6 className="fw-semibold mb-3">Journey Details</h6>
+            </div>
+
+            <div className="col-12">
+              <div className="alert alert-light border small py-2 mb-0">
+                Every {showHotelOption ? 'journey, hotel and car' : form.request_type === 'Car' ? 'car' : 'journey'} below has its own <strong>start</strong> and <strong>end</strong> date.
+                Trip dates are calculated from them:{' '}
+                <strong>{tripDates.start ? `${formatDate(tripDates.start)} – ${formatDate(tripDates.end)}` : 'enter the dates below'}</strong>
+              </div>
+            </div>
+
+            {form.legs.map((leg, index) => (
+              <div className="col-12" key={index}>
+                <JourneyLegForm
+                  leg={leg}
+                  legIndex={index}
+                  requestType={form.request_type}
+                  onChange={updateLeg}
+                  onRemove={removeLeg}
+                  canRemove={form.request_type === 'Car' ? form.legs.length > 1 : (form.trip_type !== 'One-way' && form.legs.length > 2)}
+                  hideTravelerFields={isGroup}
+                  ageLocked={ageLocked}
+                  autoRouted={index > 0}
+                />
+              </div>
+            ))}
+            {form.request_type === 'Car' && form.legs.length < 10 && (
+              <div className="col-12">
+                <button type="button" className="btn btn-outline-secondary btn-sm mb-2" onClick={addLeg}>+ Add Car</button>
+              </div>
+            )}
+            {form.request_type !== 'Car' && form.trip_type !== 'One-way' && form.legs.length < 10 && (
+              <div className="col-12">
+                <button type="button" className="btn btn-outline-secondary btn-sm mb-2" onClick={addLeg}>+ Add Journey</button>
+              </div>
+            )}
+
+            {isGroup && (
+              <div className="col-12">
+                <GroupTravelerDetails
+                  requestType={form.request_type}
+                  requester={{
+                    name: selfProfile?.employee_name,
+                    code: selfProfile?.employee_code,
+                    ...form.requester_traveler,
+                    age_locked: ageOf(selfProfile) !== '',
+                    passport_number: form.passport_remarks
+                  }}
+                  onRequesterChange={(patch) => setForm((prev) => {
+                    const { passport_number: passport, ...rest } = patch;
+                    return {
+                      ...prev,
+                      requester_traveler: { ...prev.requester_traveler, ...rest },
+                      ...(passport !== undefined ? { passport_remarks: passport } : {})
+                    };
+                  })}
+                  members={form.members}
+                  onMembersChange={(members) => updateField('members', members)}
+                />
+              </div>
+            )}
+
+            {/* Cars on top of a Train / Flight booking — any number. */}
+            {needsCarAddOnOption && (
+              <div className="col-12">
+                <div className="border rounded p-3 bg-light">
+                  <div className="form-check mb-2">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      id="car_required"
+                      name="car_required"
+                      checked={form.car_required}
+                      onChange={handleChange}
+                    />
+                    <label className="form-check-label fw-semibold" htmlFor="car_required">
+                      Car Required (pickup-drop to the {form.request_type === 'Train' ? 'station' : 'airport'}, local travel)
+                    </label>
+                  </div>
+                  {form.car_required && (
+                    <CarsAddOnForm
+                      cars={form.cars}
+                      onChange={(cars) => updateField('cars', cars)}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Hotel — Train / Domestic Flight only. */}
+            {showHotelOption && (
+              <div className="col-12 form-check mt-2">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  id="hotel_required"
+                  name="hotel_required"
+                  checked={form.hotel_required}
+                  onChange={handleChange}
+                />
+                <label className="form-check-label" htmlFor="hotel_required">Hotel Required</label>
+              </div>
+            )}
+            {showHotelOption && form.hotel_required && (
+              <div className="col-12">
+                <HotelSubForm
+                  hotels={form.hotels}
+                  onChange={(hotels) => updateField('hotels', hotels)}
+                  allowMultiple={form.trip_type === 'Round-trip' || form.trip_type === 'Multi-city'}
+                  isInternational={isInternational}
+                  employeeId={form.booking_for === 'Visitor' ? null : activeProfile?.id}
+                />
+              </div>
+            )}
+
+            <div className="col-12">
+              <hr />
+              <h6 className="fw-semibold mb-3">Additional Info</h6>
+            </div>
+
+            {/* Budget Amount + the Visa/Advance/Passport/Gift toggles are
+                only relevant for international travel — domestic bookings
+                never need them, so the whole block is hidden unless
+                "Flight (International)" is the selected Request Type. */}
+            {isInternational && (
+              <>
+                <div className="col-md-6">
+                  <label className="form-label">Budget Amount</label>
+                  <input type="number" className="form-control" name="budget_amount" value={form.budget_amount} onChange={handleChange} />
+                </div>
+
+                {[
+                  ['visa_required', 'visa_remarks', 'Visa Required'],
+                  ['advance_required', 'advance_remarks', 'Advance Required'],
+                  ['passport_required', 'passport_remarks', 'Passport Required'],
+                  ['gift_required', 'gift_remarks', 'Gift Required']
+                ].map(([checkboxName, remarksName, label]) => (
+                  <div className="col-12" key={checkboxName}>
+                    <div className="form-check">
+                      <input className="form-check-input" type="checkbox" id={checkboxName} name={checkboxName} checked={form[checkboxName]} onChange={handleChange} />
+                      <label className="form-check-label" htmlFor={checkboxName}>{label}</label>
+                    </div>
+                    {form[checkboxName] && checkboxName === 'advance_required' && (
+                      <div className="d-flex gap-4 ms-4 mt-1">
+                        {ADVANCE_MODES.map(([modeName, modeLabel]) => (
+                          <div className="form-check" key={modeName}>
+                            <input className="form-check-input" type="checkbox" id={modeName} name={modeName} checked={form[modeName]} onChange={handleChange} />
+                            <label className="form-check-label" htmlFor={modeName}>{modeLabel}</label>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {form[checkboxName] && (
+                      <input className="form-control mt-1" placeholder={`${label} — remarks`} name={remarksName} value={form[remarksName]} onChange={handleChange} />
+                    )}
+                  </div>
+                ))}
+              </>
+            )}
+
+            {/* No Special Requirement on Car bookings. */}
+            {form.request_type !== 'Car' && (
+              <div className={isInternational ? 'col-md-8' : 'col-12'}>
+                <label className="form-label">Special Requirement</label>
+                <input className="form-control" name="special_requirement" value={form.special_requirement} onChange={handleChange} placeholder="e.g. wheelchair assistance, extra baggage" />
+              </div>
+            )}
+            {/* Amount only applies to international flights. */}
+            {isInternational && (
+              <div className="col-md-4">
+                <label className="form-label">Special Requirement Amount</label>
+                <input type="number" className="form-control" name="special_requirement_amount" value={form.special_requirement_amount} onChange={handleChange} />
+              </div>
+            )}
+
+            <div className="col-12">
+              <label className="form-label">Business Justification <span className="text-muted small">(optional)</span></label>
+              <textarea className="form-control" rows="4" name="business_justification" value={form.business_justification} onChange={handleChange} />
+            </div>
+
+            {aadhaarRequired && (
+            <div className="col-md-6">
+              {savedAadhaar && useSavedAadhaar ? (
+                <div className="border rounded p-2 bg-light">
+                  <label className="form-label d-block mb-1">Aadhaar Card</label>
+                  <div className="d-flex justify-content-between align-items-center">
+                    <div className="small text-muted">
+                      Using saved document: <strong>{savedAadhaar.original_name || 'Aadhaar Card on file'}</strong>
+                    </div>
+                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setUseSavedAadhaar(false)}>
+                      Replace
+                    </button>
+                  </div>
+                  <div className="form-text mb-0">Auto-fetched from your saved travel preferences — no need to re-upload.</div>
+                </div>
+              ) : (
+                <>
+                  <FileDropzone label="Aadhaar Card (required for flights)" multiple={false} files={aadhaarFiles} onChange={setAadhaarFiles} required={!savedAadhaar} />
+                  {savedAadhaar && (
+                    <button type="button" className="btn btn-sm btn-link p-0 mt-1" onClick={() => { setUseSavedAadhaar(true); setAadhaarFiles([]); }}>
+                      Use saved document instead
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+            )}
+            <div className="col-md-6">
+              <FileDropzone label="Additional Attachments" multiple files={extraFiles} onChange={setExtraFiles} />
+            </div>
+          </div>
+        )}
+
+        {/* Step 3 (international bookings only) — International Flight
+            Details: passport + visa specifics, inserted the moment
+            "Flight (International)" is chosen in step 2. */}
+        {isInternational && step === 3 && (
+          <div className="row g-3">
+            <div className="col-12">
+              <div className="alert alert-info mb-0">
+                International flights require valid passport &amp; visa details before this request can be submitted. This also routes the request to Business Head for mandatory visibility.
+              </div>
+            </div>
+
+            <div className="col-md-6">
+              {isGroup ? (
+                <>
+                  <label className="form-label">Passport Numbers</label>
+                  <div className="form-control-plaintext small text-muted">
+                    Entered for every traveler in Traveler Details on the previous step.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className="form-label">Passport Number <span className="text-danger">*</span></label>
+                  <input className="form-control" name="passport_remarks" value={form.passport_remarks} onChange={handleChange} placeholder="e.g. Z1234567" required />
+                  {travelerProfile?.passport_number && form.passport_remarks === travelerProfile.passport_number && (
+                    <div className="form-text">From the traveler's My Profile.</div>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="col-md-6">
+              <label className="form-label">Visa Remarks</label>
+              <input className="form-control" name="visa_remarks" value={form.visa_remarks} onChange={handleChange} placeholder="e.g. Visa already valid until ..., or Visa on Arrival" />
+            </div>
+
+            <div className="col-12">
+              <FileDropzone label="Passport Copy (recommended)" multiple={false} files={passportFiles} onChange={setPassportFiles} />
+            </div>
+          </div>
+        )}
+
+        {/* Final step — Review & Submit */}
+        {step === totalSteps && (
+          <div>
+                        <ApprovalRoutePanel profile={activeProfile} requestType={form.request_type} isGroup={isGroup} memberEmployeeIds={groupMemberEmployeeIds} businessHeadId={form.selected_business_head_id} />
+
+            <div className="mt-4">
+              <h6 className="fw-semibold">Summary</h6>
+              <ul className="list-unstyled small">
+                <li><strong>Booking For:</strong> {isGroup ? `Group Booking (${form.members.length + 1} travelers)` : form.booking_for}</li>
+                {isGroup && (
+                  <li>
+                    <strong>Travelers:</strong>{' '}
+                    {[
+                      `${selfProfile?.employee_name || 'You'} (you)`,
+                      ...form.members.map((m) => `${m.member_name || '—'}${m.member_type === 'Visitor' ? ' (Visitor)' : m.employee_code ? ` (${m.employee_code})` : ''}`)
+                    ].join(', ')}
+                  </li>
+                )}
+                <li><strong>Trip Dates (calculated):</strong> {tripDates.start ? `${formatDate(tripDates.start)} – ${formatDate(tripDates.end)}` : '—'}</li>
+                <li><strong>Request Type:</strong> {form.request_type}{form.request_type === 'Car' ? ` · ${form.legs.length} car(s)` : ` · ${form.trip_type}`}</li>
+                <li><strong>{form.request_type === 'Car' ? 'Cars' : form.legs.length > 1 ? 'Journeys' : 'Journey'}:</strong> {form.legs.map((l) => `${l.from_city} → ${l.to_city} (${formatDate(l.departure_datetime)} ${formatTime(l.departure_datetime)} – ${formatDate(l.arrival_datetime)} ${formatTime(l.arrival_datetime)})`).join(', ')}</li>
+                {needsCarAddOnOption && form.car_required && (
+                  <li><strong>Cars:</strong> {form.cars.map((c) => `${c.pickup_address || '—'} → ${c.drop_address || '—'} (${formatDate(c.pickup_datetime)} ${formatTime(c.pickup_datetime)} – ${formatDate(c.drop_datetime)} ${formatTime(c.drop_datetime)})`).join('; ')}</li>
+                )}
+                {showHotelOption && (
+                  <li>
+                    <strong>Hotel:</strong>{' '}
+                    {form.hotel_required
+                      ? form.hotels.map((h) => `${h.city || 'Hotel'} ${formatDate(h.arrival_datetime)} – ${formatDate(h.departure_datetime)} (${h.stay_nights || 0}N/${h.stay_days || 0}D)`).join('; ')
+                      : 'Not required'}
+                  </li>
+                )}
+                {isInternational && form.advance_required && (
+                  <li><strong>Advance:</strong> {advanceRemarksText(form) || '—'}</li>
+                )}
+                {isInternational && !isGroup && <li><strong>Passport Number:</strong> {form.passport_remarks || '—'}</li>}
+                <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (savedAadhaar && useSavedAadhaar ? 'Saved document' : 'Missing')) : 'Not required for this booking type'}</li>
+                <li><strong>Profit Center:</strong> {form.profit_center || '—'}</li>
+                {isInternational && form.special_requirement_amount && (
+                  <li><strong>Special Requirement Amount:</strong> ₹{Number(form.special_requirement_amount).toLocaleString('en-IN')}</li>
+                )}
+              </ul>
+            </div>
+          </div>
+        )}
+
+        <div className="d-flex justify-content-between mt-4">
+          <button className="btn btn-outline-secondary" type="button" onClick={goBack} disabled={step === 1}>Back</button>
+          <div className="d-flex gap-2">
+            {step === totalSteps && (
+              <button className="btn btn-outline-secondary" type="button" disabled={submitting} onClick={() => handleSubmit(true)}>
+                Save as Draft
+              </button>
+            )}
+            {step < totalSteps ? (
+              <div className="text-end">
+                <button className="btn btn-primary" type="button" onClick={goNext} disabled={step === 1 && !canGoNextFromStep1}>Next</button>
+                {step === 1 && !canGoNextFromStep1 && step1Hint && <div className="small text-muted mt-1">{step1Hint}</div>}
+              </div>
+            ) : (
+              <button className="btn btn-primary" type="button" disabled={submitting} onClick={() => handleSubmit(false)}>
+                {submitting ? 'Submitting...' : 'Submit Request'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default BookTravel;

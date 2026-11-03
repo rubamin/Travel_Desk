@@ -1,0 +1,70 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import StatusBadge from './StatusBadge';
+import { formatDate, formatTime } from '../../utils/dateFormat';
+import { modeText, routeText } from '../../utils/requestRoute';
+
+
+/**
+ * `rows` follow the shape returned by GET /api/requests.
+ * `compact` trims columns down for dashboard widgets.
+ */
+const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.' }) => {
+  if (!rows || rows.length === 0) {
+    return <p className="text-muted text-center py-4 mb-0">{emptyMessage}</p>;
+  }
+
+  return (
+    <div className="table-responsive">
+      <table className="table table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Req #</th>
+            <th>Requester</th>
+            {!compact && <th>Booking For</th>}
+            <th>Route</th>
+            <th>Mode</th>
+            <th>Trip Dates</th>
+            {!compact && <th>Profit Center</th>}
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.request_id}>
+              <td>#{row.request_id}</td>
+              <td>{row.requester_name || row.requester_code}</td>
+              {!compact && <td>{row.booking_for}</td>}
+              <td>{routeText(row)}</td>
+              <td>{modeText(row)}</td>
+              <td>
+                {row.trip_start_date
+                  ? <>{formatDate(row.trip_start_date)}<div className="text-muted small">to {formatDate(row.trip_end_date)}</div></>
+                  : <>{formatDate(row.departure_datetime)}{row.departure_datetime && <div className="text-muted small">{formatTime(row.departure_datetime)}</div>}</>}
+              </td>
+              {!compact && <td>{row.profit_center}</td>}
+              <td>
+                <StatusBadge status={row.status} />
+                {row.policy_deviation ? <span className="badge bg-warning text-dark ms-1" title="Policy Deviation">PD</span> : null}
+                {row.booking_deviation_status && (
+                  <span
+                    className={`badge ms-1 ${{ Pending: 'bg-danger', Rejected: 'bg-dark' }[row.booking_deviation_status] || 'bg-success'}`}
+                    title={`A booking on this request is above the policy limit — deviation ${row.booking_deviation_status.toLowerCase()}`}
+                  >
+                    Above Policy{row.booking_deviation_status === 'Pending' ? ' · Pending' : ''}
+                  </span>
+                )}
+              </td>
+              <td className="text-end">
+                <Link to={`/requests/${row.request_id}`} className="btn btn-sm btn-outline-primary">View</Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
+export default RequestTable;

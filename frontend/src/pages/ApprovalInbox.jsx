@@ -1,0 +1,158 @@
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import StatusBadge from '../components/requests/StatusBadge';
+import { modeText, routeText } from '../utils/requestRoute';
+import QuotationDeviationPanel from '../components/requests/QuotationDeviationPanel';
+import TicketDeviationPanel from '../components/requests/TicketDeviationPanel';
+
+/**
+ * FIX — "Route not found" on the Approval page:
+ * This page previously called `/approvals/pending`, `/approvals/:id/approve`
+ * and `/approvals/:id/reject` — none of which exist anywhere in the
+ * backend.
+ * The real pending-approvals worklist is `GET /api/requests?scope=pending`
+ * (see backend/controllers/requestController.js: buildWhereClause), and the
+ * actual decision actions live at `/api/requests/:id/manager-decision`,
+ * `/hr-decision`, and `/bh-decision` (backend/controllers/approvalController.js).
+ * Those decision actions — with all their role/ownership/policy-deviation
+ * checks — are already correctly wired up on the Request Detail page
+ * (RequestView.jsx -> ApprovalDecisionPanel.jsx). Rather than re-implement
+ * (and re-diverge) that logic here, this inbox is a clean worklist that
+ * routes each row into the existing, correct decision flow.
+ */
+const ApprovalInbox = () => {
+  const { role, user } = useAuth();
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+
+  const fetchPendingRequests = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await api.get('/requests', { params: { scope: 'pending', pageSize: 50 } });
+      setRequests(response.data.rows || []);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Unable to load pending requests.');
+      setRequests([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchPendingRequests();
+  }, []);
+
+  const filteredRequests = requests.filter((r) => {
+    if (!search.trim()) return true;
+    const haystack = `${r.request_id} ${r.requester_name || ''} ${r.requester_code} ${routeText(r)}`.toLowerCase();
+    return haystack.includes(search.trim().toLowerCase());
+  });
+
+  // What this reviewer's actual next action on a given row is called,
+  // purely for a friendlier label — the real decision UI lives on the
+  // request detail page (see comment above).
+  const actionLabelFor = (request) => {
+    if (request.status === 'Pending Manager' && request.approver_user_id === user?.userId) {
+      if (request.current_approval_level === 'BusinessHead') return 'Business Head Review';
+      return request.current_approval_level === 'SpecificUser' ? 'Specific Approver Review' : 'Manager Review';
+    }
+    if (role === 'HRAdmin' && request.status === 'Pending HR') return 'Admin / HR Review';
+    if (role === 'BusinessHead' && request.policy_deviation) return 'Policy Deviation Review';
+    if (role === 'MainAdmin') return 'Review';
+    return 'View';
+  };
+
+  return (
+    <div className="p-4">
+      <div className="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+        <div>
+          <h2 className="fw-bold mb-1">Approval Inbox</h2>
+          <p className="text-muted mb-0">Review pending travel requests awaiting your decision.</p>
+        </div>
+        <div className="d-flex gap-2">
+          <input
+            className="form-control"
+            style={{ width: '260px' }}
+            placeholder="Search by ID, employee, or route..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <button className="btn btn-outline-secondary" type="button" onClick={fetchPendingRequests} disabled={loading}>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-danger">{error}</div>}
+
+      {/* Anyone can be on a quotation's policy-deviation workflow; the panel hides itself when empty. */}
+      <QuotationDeviationPanel />
+      <TicketDeviationPanel />
+
+      <div className="card shadow-sm border-0">
+        <div className="table-responsive">
+          <table className="table table-hover align-middle mb-0">
+            <thead>
+              <tr>
+                <th>Request ID</th>
+                <th>Employee</th>
+                <th>Trip</th>
+                <th>Route</th>
+                <th>Status</th>
+                <th>Policy</th>
+                <th className="text-end">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan="7" className="text-center py-5 text-muted">Loading pending requests...</td>
+                </tr>
+              ) : filteredRequests.length === 0 ? (
+                <tr>
+                  <td colSpan="7" className="text-center py-5 text-muted">No pending requests found.</td>
+                </tr>
+              ) : (
+                filteredRequests.map((request) => (
+                  <tr key={request.request_id}>
+                    <td className="fw-semibold">#{request.request_id}</td>
+                    <td>
+                      <div className="fw-semibold">{request.requester_name || request.requester_code}</div>
+                      <div className="text-muted small">{request.requester_code}</div>
+                    </td>
+                    <td>{modeText(request)}{request.trip_type ? ` · ${request.trip_type}` : ''}</td>
+                    <td>{routeText(request)}</td>
+                    <td><StatusBadge status={request.status} /></td>
+                    <td>
+                      {request.policy_deviation
+                        ? <span className="badge bg-warning text-dark">Deviation</span>
+                        : (!request.booking_deviation_status && <span className="text-muted small">—</span>)}
+                      {request.booking_deviation_status && (
+                        <span className="badge bg-danger ms-1">Booking Above Policy ({request.booking_deviation_status})</span>
+                      )}
+                      {request.is_over_budget && (
+                        <span className="badge bg-danger ms-1">High Budget</span>
+                      )}
+                    </td>
+                    <td className="text-end">
+                      <Link className="btn btn-primary btn-sm" to={`/requests/${request.request_id}`}>
+                        {actionLabelFor(request)}
+                      </Link>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ApprovalInbox;

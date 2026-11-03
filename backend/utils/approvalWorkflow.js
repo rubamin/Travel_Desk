@@ -1,0 +1,854 @@
+const { sql } = require('../config/db');
+const { notify } = require('./notificationService');
+const { resolveHRAdminsForRequest } = require('./hrRouting');
+const { clearHrStep, hasBookingInWorkflow, releaseBookedTickets } = require('./hrBookingStep');
+
+/**
+ * Dynamic Approval Workflow (tbl_approval_workflow — see
+ * database/scripts/025_profit_center_4digit_dynamic_workflow.sql).
+ *
+ * The Main Admin sets, per request type, two ordered approver lists:
+ *   Approval  — the request goes through these one by one after it is
+ *               submitted (e.g. Admin / HR -> Manager -> Business Head:
+ *               Admin / HR approves first, then Manager, then Business Head).
+ *   Deviation — when Admin / HR enters a booking amount (finalizes a
+ *               quotation) above the traveler's policy limit, the
+ *               booking goes to these people one by one before it is
+ *               finalized. A ticket booked WITHOUT a quotation above the
+ *               limit goes through the same steps (the ticket itself
+ *               stays usable meanwhile — ticketsController.js).
+ *
+ * Each step names a ROLE, resolved against the traveler's Employee
+ * Master record:
+ *   Manager      -> reporting_manager_id (only while that manager is active)
+ *   BusinessHead -> business_head_id
+ * (There is no HOD — see 024 / 026.)
+ *   HRAdmin      -> the Admin / HR mapped to the request's service and
+ *                   profit center (Admin / HR Mapping screen; their
+ *                   alternate while one is in force — mappingDelegation.js)
+ *   SpecificUser -> one named person picked by the Main Admin (database/
+ *                   scripts/030), written as the step token 'User:<id>'.
+ *                   Skipped when that person is inactive, is a traveler or
+ *                   the requester (nobody approves their own trip), or
+ *                   already approves an earlier step.
+ * Group Booking: the approvers are resolved automatically from ALL
+ * employee travelers in the group (resolveGroupApprovers, below):
+ *   Manager      -> the senior-most "upper person" of the travelers:
+ *                   each traveler's Reporting Manager (skipping anyone
+ *                   who is also travelling); if one of them reports up
+ *                   to another, the higher one; otherwise their nearest
+ *                   common senior in the reporting chain — never above
+ *                   the Business Head (no common senior below the BH ->
+ *                   the Business Head approves).
+ *   BusinessHead -> the travelers' Business Head (the higher one when
+ *                   they differ).
+ * When the same person comes out for both steps, they approve once —
+ * the later step is 'Skipped'.
+ *
+ * Request status while a step is open (unchanged values, so every
+ * existing list / filter keeps working):
+ *   Admin / HR step       -> 'Pending HR'
+ *   any other step        -> 'Pending Manager' (Manager or Business Head);
+ *                            tbl_travel_requests.approver_user_id = who acts now
+ *   all steps approved    -> 'HR Approved'  (shown as "Approved — Ready for Booking")
+ * tbl_travel_requests.current_approval_level says which role acts now.
+ *
+ * Admin / HR books INSIDE the workflow (database/scripts/028,
+ * utils/hrBookingStep.js): at the Admin / HR step every mapped HR books
+ * their service and then approves. When all have approved, the booked
+ * amounts are checked against policy — within policy the remaining
+ * Approval steps continue; above policy the remaining steps are replaced
+ * by the Deviation workflow (applyDeviationRouting). When the last step
+ * is approved the request goes straight to 'Ticket Uploaded' and the
+ * tickets become visible to the traveler.
+ */
+
+const REQUEST_TYPES = Object.freeze(['Car', 'Train', 'Flight-Domestic', 'Flight-International']);
+const STAGES = Object.freeze(['Approval', 'Deviation']);
+const WORKFLOW_ROLES = Object.freeze(['HRAdmin', 'Manager', 'BusinessHead', 'SpecificUser']);
+const WORKFLOW_ROLE_LABELS = Object.freeze({
+  HRAdmin: 'Admin / HR',
+  Manager: 'Reporting Manager',
+  BusinessHead: 'Business Head',
+  SpecificUser: 'Specific Approver',
+  MainAdmin: 'Main Admin'
+});
+const SPECIFIC_USER_PREFIX = 'User:';
+// Used when nothing is configured for a request type (or the table
+// doesn't exist yet) — the behaviour before workflows were configurable.
+const DEFAULT_WORKFLOW = Object.freeze({ Approval: ['Manager', 'HRAdmin'], Deviation: ['BusinessHead'] });
+const MAX_STEPS = 6;
+
+const roleLabel = (role) => WORKFLOW_ROLE_LABELS[role] || role;
+
+/**
+ * A workflow step as stored in the lists: a role code, or 'User:<id>' for
+ * a Specific User step. -> { role, userId }
+ */
+function parseStep(token) {
+  const text = String(token || '');
+  if (text.startsWith(SPECIFIC_USER_PREFIX)) {
+    const userId = Number(text.slice(SPECIFIC_USER_PREFIX.length));
+    return { role: 'SpecificUser', userId: Number.isInteger(userId) && userId > 0 ? userId : null };
+  }
+  return { role: text, userId: null };
+}
+
+const stepToken = (role, userId) => (role === 'SpecificUser' ? `${SPECIFIC_USER_PREFIX}${userId}` : role);
+
+function requestTypeOf(row) {
+  if (!row) return null;
+  if (row.trip_mode === 'Flight') return row.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic';
+  return row.trip_mode;
+}
+
+// ---------------------------------------------------------------------------
+// Workflow master
+// ---------------------------------------------------------------------------
+
+async function getAllWorkflows(pool) {
+  const result = { };
+  REQUEST_TYPES.forEach((type) => { result[type] = { Approval: [], Deviation: [], isDefault: { Approval: true, Deviation: true } }; });
+  let rows = [];
+  try {
+    rows = (await pool.request().query(`
+      SELECT request_type, stage, step_order, approver_role, approver_user_id
+      FROM tbl_approval_workflow
+      ORDER BY request_type, stage, step_order
+    `)).recordset;
+  } catch (error) {
+    if (error.number !== 208 && error.number !== 207) throw error; // 208 = table missing -> defaults
+    if (error.number === 207) {
+      // 030 not applied yet: no Specific User steps.
+      rows = (await pool.request().query(`
+        SELECT request_type, stage, step_order, approver_role, NULL AS approver_user_id
+        FROM tbl_approval_workflow
+        ORDER BY request_type, stage, step_order
+      `)).recordset;
+    }
+  }
+  rows.forEach((r) => {
+    if (!result[r.request_type] || !STAGES.includes(r.stage)) return;
+    result[r.request_type][r.stage].push(stepToken(r.approver_role, r.approver_user_id));
+    result[r.request_type].isDefault[r.stage] = false;
+  });
+  REQUEST_TYPES.forEach((type) => {
+    STAGES.forEach((stage) => {
+      if (result[type][stage].length === 0) result[type][stage] = [...DEFAULT_WORKFLOW[stage]];
+    });
+  });
+  return result;
+}
+
+async function getWorkflowSteps(pool, requestType, stage) {
+  const all = await getAllWorkflows(pool);
+  return all[requestType] ? all[requestType][stage] : [...DEFAULT_WORKFLOW[stage]];
+}
+
+/** Returns an error message, or null when the lists are valid. */
+function validateWorkflowInput({ approval, deviation, requestTypes }) {
+  if (!Array.isArray(requestTypes) || requestTypes.length === 0) return 'Pick at least one request type.';
+  const badType = requestTypes.find((t) => !REQUEST_TYPES.includes(t));
+  if (badType) return `Unknown request type "${badType}".`;
+  for (const [name, list] of [['Approval', approval], ['Policy Deviation', deviation]]) {
+    if (!Array.isArray(list) || list.length === 0) return `${name} workflow needs at least one approver.`;
+    if (list.length > MAX_STEPS) return `${name} workflow can have at most ${MAX_STEPS} steps.`;
+    const badRole = list.find((token) => {
+      const step = parseStep(token);
+      return !WORKFLOW_ROLES.includes(step.role) || (step.role === 'SpecificUser' && !step.userId);
+    });
+    if (badRole) return `Unknown approver "${badRole}" in the ${name} workflow.`;
+  }
+  return null;
+}
+
+/** Every Specific User id in the given step lists. */
+const specificUserIds = (...lists) => [...new Set(lists.flat()
+  .map(parseStep)
+  .filter((s) => s.role === 'SpecificUser' && s.userId)
+  .map((s) => s.userId))];
+
+/** Employees by id: Map<id, {id, employee_name, employee_code, is_active}>. */
+async function employeesById(pool, ids) {
+  const list = [...new Set((ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+  if (list.length === 0) return new Map();
+  const rows = (await pool.request().query(`
+    SELECT id, employee_name, employee_code, is_active FROM tbl_employees WHERE id IN (${list.join(',')})
+  `)).recordset;
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** Specific User steps: an error message when one is missing / inactive, else null. */
+async function validateSpecificUsers(pool, { approval, deviation }) {
+  const ids = specificUserIds(approval, deviation);
+  const people = await employeesById(pool, ids);
+  const missing = ids.find((id) => !people.get(id));
+  if (missing) return `The specific approver (user #${missing}) does not exist.`;
+  const inactive = ids.map((id) => people.get(id)).find((p) => !p.is_active);
+  if (inactive) return `${inactive.employee_name} is inactive and cannot be a specific approver.`;
+  return null;
+}
+
+/** Names of the Specific Users used in the workflows: { [id]: 'Name (CODE)' }. */
+async function workflowUserNames(pool, workflows) {
+  const lists = Object.values(workflows).flatMap((w) => [w.Approval, w.Deviation]);
+  const people = await employeesById(pool, specificUserIds(...lists));
+  const names = {};
+  people.forEach((p, id) => { names[id] = `${p.employee_name} (${p.employee_code})${p.is_active ? '' : ' — inactive'}`; });
+  return names;
+}
+
+/** Replaces the workflow of every type in `requestTypes` with the same lists. */
+async function saveWorkflow(pool, { requestTypes, approval, deviation }, userId) {
+  const transaction = new sql.Transaction(pool);
+  await transaction.begin();
+  try {
+    for (const type of requestTypes) {
+      // eslint-disable-next-line no-await-in-loop
+      await new sql.Request(transaction).input('type', sql.VarChar, type)
+        .query('DELETE FROM tbl_approval_workflow WHERE request_type = @type');
+      const stages = [['Approval', approval], ['Deviation', deviation]];
+      for (const [stage, list] of stages) {
+        for (let i = 0; i < list.length; i += 1) {
+          const step = parseStep(list[i]);
+          // eslint-disable-next-line no-await-in-loop
+          await new sql.Request(transaction)
+            .input('type', sql.VarChar, type)
+            .input('stage', sql.VarChar, stage)
+            .input('stepOrder', sql.Int, i + 1)
+            .input('role', sql.VarChar, step.role)
+            .input('approverUserId', sql.Int, step.userId)
+            .input('userId', sql.Int, userId || null)
+            .query(`
+              INSERT INTO tbl_approval_workflow (request_type, stage, step_order, approver_role, approver_user_id, updated_by)
+              VALUES (@type, @stage, @stepOrder, @role, @approverUserId, @userId)
+            `);
+        }
+      }
+    }
+    await transaction.commit();
+  } catch (error) {
+    await transaction.rollback();
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Who is the approver for a role
+// ---------------------------------------------------------------------------
+
+async function loadRequestContext(pool, requestId) {
+  const result = await pool.request().input('id', sql.Int, requestId).query(`
+    SELECT tr.request_id, tr.requester_code, tr.target_employee_code, tr.booking_for, tr.status,
+           tr.trip_mode, tr.flight_scope, tr.approver_user_id, tr.group_approver_user_id,
+           tr.current_approval_level, tr.selected_business_head_id,
+           trav.id AS traveler_id, trav.business_head_id,
+           CASE WHEN rm.is_active = 1 AND rm.id <> trav.id THEN rm.id END AS reporting_manager_id,
+           req.id AS requester_user_id
+    FROM tbl_travel_requests tr
+    LEFT JOIN tbl_employees trav ON trav.employee_code = COALESCE(tr.target_employee_code, tr.requester_code)
+    LEFT JOIN tbl_employees rm ON rm.id = trav.reporting_manager_id
+    LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
+    WHERE tr.request_id = @id
+  `);
+  const ctx = result.recordset[0] || null;
+  if (!ctx) return null;
+  ctx.traveler_ids = [ctx.traveler_id].filter(Boolean);
+  if (ctx.booking_for === 'Group') {
+    // Group: Manager / Business Head come from every employee traveler.
+    const members = await pool.request().input('id', sql.Int, requestId).query(`
+      SELECT employee_id FROM tbl_travel_request_members
+      WHERE request_id = @id AND member_type = 'Employee' AND employee_id IS NOT NULL
+    `);
+    const travelerIds = [ctx.traveler_id, ...members.recordset.map((m) => m.employee_id)];
+    ctx.traveler_ids = travelerIds.filter(Boolean);
+    const group = await resolveGroupApprovers(pool, travelerIds, {
+      leadTravelerId: ctx.traveler_id,
+      selectedBusinessHeadId: ctx.selected_business_head_id
+    });
+    ctx.group_manager_id = group.managerId;
+    ctx.group_business_head_id = group.businessHeadId;
+  }
+  return ctx;
+}
+
+// ---------------------------------------------------------------------------
+// Group Booking: who approves for a group of travelers
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolves the approvers of a group booking from its employee travelers.
+ *
+ *   Business Head -> the travelers' Business Heads (active, not travelling).
+ *                    One -> that one. Several -> the one the others report
+ *                    up to (higher position); otherwise the lead traveler's
+ *                    (requester's) Business Head — never anyone above a BH.
+ *   Manager       -> each traveler's first "upper person" in the reporting
+ *                    chain who is active and NOT travelling (so a manager
+ *                    travelling with their team is approved by their own
+ *                    manager). One -> that one. Several -> the one the
+ *                    others report up to (the higher position), else their
+ *                    nearest common senior. The search never goes above
+ *                    the Business Head: no common senior below the BH, or
+ *                    the result is above the BH -> the Business Head.
+ *
+ * Business Head travelling (one of the travelers is a Business Head —
+ * role BusinessHead, or set as anyone's Business Head): the requester
+ * picks the Business Head who approves (`selectedBusinessHeadId`, from
+ * listBusinessHeads). That pick is the group's Business Head, and the
+ * Reporting Manager search is capped at them as above.
+ *
+ * @param {object} pool
+ * @param {number[]} travelerIds employee ids of every traveler (visitors left out)
+ * @param {{leadTravelerId?: number, selectedBusinessHeadId?: number}} [options]
+ * @returns {Promise<{managerId: number|null, businessHeadId: number|null,
+ *   managerName: string|null, businessHeadName: string|null, managerNote: string|null,
+ *   businessHeadTravelling: boolean, businessHeadPicked: boolean}>}
+ */
+async function resolveGroupApprovers(pool, travelerIds, { leadTravelerId = null, selectedBusinessHeadId = null } = {}) {
+  const empty = {
+    managerId: null,
+    businessHeadId: null,
+    managerName: null,
+    businessHeadName: null,
+    managerNote: null,
+    businessHeadTravelling: false,
+    businessHeadPicked: false
+  };
+  const ids = [...new Set((travelerIds || []).map(Number).filter(Boolean))];
+  if (ids.length === 0) return empty;
+
+  const rows = (await pool.request().query(`
+    SELECT id, employee_name, role, reporting_manager_id, business_head_id, is_active FROM tbl_employees
+  `)).recordset;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const travelers = new Set(ids);
+  const usable = (id) => Boolean(id) && Boolean(byId.get(id)?.is_active) && !travelers.has(id);
+  const headIds = new Set(rows.filter((r) => r.is_active && r.business_head_id && r.business_head_id !== r.id).map((r) => r.business_head_id));
+  const isBusinessHead = (id) => byId.get(id)?.role === 'BusinessHead' || headIds.has(id);
+  const businessHeadTravelling = ids.some(isBusinessHead);
+  const picked = Number(selectedBusinessHeadId) || null;
+  const businessHeadPicked = businessHeadTravelling && usable(picked) && isBusinessHead(picked);
+
+  // Everyone above `id` in the reporting chain, nearest first (cycle-safe).
+  const chainCache = new Map();
+  const chainOf = (id) => {
+    if (chainCache.has(id)) return chainCache.get(id);
+    const out = [];
+    const seen = new Set([id]);
+    let cur = byId.get(id)?.reporting_manager_id;
+    while (cur && !seen.has(cur) && out.length < 50) {
+      out.push(cur);
+      seen.add(cur);
+      cur = byId.get(cur)?.reporting_manager_id;
+    }
+    chainCache.set(id, out);
+    return out;
+  };
+  const isAbove = (upper, lower) => chainOf(lower).includes(upper);
+
+  /**
+   * The senior-most of `candidates`: one of them that all the others
+   * report up to, else the nearest common senior (searched up the first
+   * candidate's chain, stopping at — and including — anyone in `stopAt`).
+   */
+  const seniorMost = (candidates, stopAt = new Set(), { commonSenior = true } = {}) => {
+    const list = [...new Set(candidates.filter(Boolean))];
+    if (list.length === 0) return null;
+    if (list.length === 1) return list[0];
+    const top = list.find((c) => list.every((o) => o === c || isAbove(c, o)));
+    if (top) return top;
+    if (!commonSenior) return null;
+    for (const node of chainOf(list[0])) {
+      if (usable(node) && list.every((o) => o === node || isAbove(node, o))) return node;
+      if (stopAt.has(node)) break;
+    }
+    return null;
+  };
+
+  // Business Head (picked by the requester when a Business Head travels)
+  const bhCandidates = businessHeadPicked
+    ? [picked]
+    : ids.map((t) => byId.get(t)?.business_head_id).filter(usable);
+  let businessHeadId = seniorMost(bhCandidates, new Set(), { commonSenior: false });
+  if (!businessHeadId && bhCandidates.length) {
+    const leadBh = byId.get(Number(leadTravelerId))?.business_head_id;
+    businessHeadId = usable(leadBh) ? leadBh : bhCandidates[0];
+  }
+
+  // Reporting Manager (capped at the Business Head)
+  const managerCandidates = ids
+    .map((t) => chainOf(t).find(usable))
+    .filter(Boolean);
+  const stopAt = new Set([...bhCandidates, businessHeadId].filter(Boolean));
+  let managerId = seniorMost(managerCandidates, stopAt);
+  let managerNote = null;
+  if (managerCandidates.length > 1 && !managerId) {
+    managerId = businessHeadId || null;
+    managerNote = 'The travelers have no common Reporting Manager below the Business Head.';
+  } else if (managerId && businessHeadId && managerId !== businessHeadId && isAbove(managerId, businessHeadId)) {
+    managerId = businessHeadId; // never above the Business Head
+    // Expected when the requester picked the Business Head (one is travelling).
+    if (!businessHeadPicked) managerNote = 'The common senior of the travelers is above the Business Head.';
+  }
+
+  return {
+    managerId: managerId || null,
+    businessHeadId: businessHeadId || null,
+    managerName: managerId ? byId.get(managerId)?.employee_name || null : null,
+    businessHeadName: businessHeadId ? byId.get(businessHeadId)?.employee_name || null : null,
+    managerNote,
+    businessHeadTravelling,
+    businessHeadPicked
+  };
+}
+
+/**
+ * Business Heads a Group Booking requester can pick when a Business Head
+ * travels: active employees with the BusinessHead role or set as anyone's
+ * Business Head, except the travelers.
+ */
+async function listBusinessHeads(pool, excludeIds = []) {
+  const exclude = new Set(excludeIds.map(Number));
+  const rows = (await pool.request().query(`
+    SELECT e.id, e.employee_code, e.employee_name, e.designation, e.department
+    FROM tbl_employees e
+    WHERE e.is_active = 1
+      AND (e.role = 'BusinessHead'
+        OR EXISTS (SELECT 1 FROM tbl_employees r WHERE r.business_head_id = e.id AND r.id <> e.id AND r.is_active = 1))
+    ORDER BY e.employee_name
+  `)).recordset;
+  return rows.filter((r) => !exclude.has(r.id));
+}
+
+/**
+ * The user id that acts for `role` on this request (null = nobody set up).
+ * Admin / HR is resolved from the mapping at the time of action, not here.
+ * Group Booking: resolved from all travelers (resolveGroupApprovers).
+ */
+function approverIdForRole(ctx, role) {
+  const isGroup = ctx.booking_for === 'Group';
+  if (role === 'Manager') return (isGroup ? ctx.group_manager_id : ctx.reporting_manager_id) || null;
+  if (role === 'BusinessHead') return (isGroup ? ctx.group_business_head_id : ctx.business_head_id) || null;
+  return null;
+}
+
+/**
+ * Works out who acts at each step of `tokens` for this request:
+ *   [{ role, approverId, approverName, action: 'Pending'|'Skipped', comment }]
+ * Admin / HR steps have no approverId (resolved from the mapping when
+ * they open). A step is 'Skipped' when nobody is set up for it, when a
+ * Specific User is inactive or is a traveler / the requester, or when
+ * the same person already approves an earlier step — they approve once
+ * (Group Booking: Manager AND Business Head; any request: a Specific
+ * User who is also the Manager / Business Head).
+ */
+async function resolveSteps(pool, ctx, tokens) {
+  const isGroup = ctx.booking_for === 'Group';
+  const steps = tokens.map(parseStep);
+  const people = await employeesById(pool, [
+    ...specificUserIds(tokens),
+    ...steps.map((s) => (s.role === 'SpecificUser' ? null : approverIdForRole(ctx, s.role)))
+  ]);
+  const ownTrip = new Set([...(ctx.traveler_ids || []), ctx.requester_user_id].filter(Boolean));
+  const used = new Set();
+  const usedBySpecific = new Set();
+
+  return steps.map(({ role, userId }) => {
+    const step = { role, approverId: null, approverName: null, action: 'Pending', comment: null };
+    if (role === 'HRAdmin') return step;
+
+    if (role === 'SpecificUser') {
+      const person = people.get(userId);
+      step.approverName = person?.employee_name || null;
+      if (!person || !person.is_active) {
+        return { ...step, action: 'Skipped', comment: `Skipped — the specific approver ${person ? `${person.employee_name} ` : ''}is no longer active.` };
+      }
+      if (ownTrip.has(userId)) {
+        return { ...step, action: 'Skipped', comment: `Skipped — ${person.employee_name} (specific approver) cannot approve their own trip / request.` };
+      }
+      step.approverId = userId;
+    } else {
+      step.approverId = approverIdForRole(ctx, role);
+      step.approverName = people.get(step.approverId)?.employee_name || null;
+      if (!step.approverId) {
+        return {
+          ...step,
+          action: 'Skipped',
+          comment: isGroup
+            ? `Skipped — no ${roleLabel(role)} is set for the group's travelers in Employee Master.`
+            : `Skipped — no ${roleLabel(role)} is set for the traveler in Employee Master.`
+        };
+      }
+    }
+
+    const id = step.approverId;
+    if (used.has(id) && (isGroup || role === 'SpecificUser' || usedBySpecific.has(id))) {
+      return { ...step, action: 'Skipped', comment: 'Skipped — the same person already approves this request at an earlier step.' };
+    }
+    used.add(id);
+    if (role === 'SpecificUser') usedBySpecific.add(id);
+    return step;
+  });
+}
+
+/** "Business Head" / "Specific Approver (Name)" — for messages. */
+const stepLabel = (step) => (step.role === 'SpecificUser' && step.approverName
+  ? `${roleLabel(step.role)} (${step.approverName})`
+  : roleLabel(step.role));
+
+async function employeeName(pool, userId) {
+  if (!userId) return null;
+  const r = await pool.request().input('id', sql.Int, userId).query('SELECT employee_name FROM tbl_employees WHERE id = @id');
+  return r.recordset[0]?.employee_name || null;
+}
+
+async function notifyMappedHrAdmins(requestId, message) {
+  try {
+    const resolution = await resolveHRAdminsForRequest(Number(requestId));
+    const notified = new Set();
+    for (const service of resolution.services) {
+      if (!service.assignedHRAdminUserId || notified.has(service.assignedHRAdminUserId)) continue;
+      notified.add(service.assignedHRAdminUserId);
+      // eslint-disable-next-line no-await-in-loop
+      await notify(service.assignedHRAdminUserId, Number(requestId), message);
+    }
+    return [...notified];
+  } catch (error) {
+    console.error('Failed to notify Admin / HR (non-fatal):', error);
+    return [];
+  }
+}
+
+async function notifyTraveler(pool, ctx, message) {
+  if (ctx.traveler_id) await notify(ctx.traveler_id, ctx.request_id, message);
+  if (ctx.requester_user_id && ctx.requester_user_id !== ctx.traveler_id) {
+    await notify(ctx.requester_user_id, ctx.request_id, message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Request approval workflow
+// ---------------------------------------------------------------------------
+
+/** Removes the not-yet-reached steps (after a reject / send-back, or before a restart). */
+async function cancelPendingSteps(pool, requestId) {
+  await pool.request().input('id', sql.Int, requestId).query(`
+    DELETE FROM tbl_approval_log WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
+  `);
+}
+
+/**
+ * Called when a request is submitted (new, from Draft, or re-submitted
+ * after "Needs More Info"). Writes every step of the request type's
+ * Approval workflow into tbl_approval_log ('Pending', or 'Skipped' when
+ * nobody is set up for that role), then opens the first step.
+ *
+ * @returns {Promise<{level: string|null, approverName: string|null, done: boolean, steps: string[]}>}
+ */
+async function startApprovalWorkflow(pool, requestId) {
+  const ctx = await loadRequestContext(pool, requestId);
+  if (!ctx) throw new Error(`Travel request ${requestId} not found.`);
+
+  await cancelPendingSteps(pool, requestId);
+  // New round: earlier Admin / HR approvals of their bookings no longer hold.
+  await clearHrStep(pool, requestId, 'reset');
+  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Approval');
+  const resolved = await resolveSteps(pool, ctx, steps);
+
+  for (const step of resolved) {
+    // eslint-disable-next-line no-await-in-loop
+    await pool.request()
+      .input('requestId', sql.Int, requestId)
+      .input('level', sql.VarChar, step.role)
+      .input('approverId', sql.Int, step.approverId)
+      .input('action', sql.VarChar, step.action)
+      .input('comment', sql.NVarChar, step.comment)
+      .query(`
+        INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment, workflow_stage)
+        VALUES (@requestId, @level, @approverId, @action, @comment, 'Approval')
+      `);
+  }
+
+  const next = await activateNextStep(pool, requestId);
+  return { ...next, steps };
+}
+
+/**
+ * Opens the oldest still-'Pending' step of the request, or — when none
+ * is left — marks the request approved and ready for Admin / HR booking.
+ */
+async function activateNextStep(pool, requestId) {
+  const ctx = await loadRequestContext(pool, requestId);
+  const pending = await pool.request().input('id', sql.Int, requestId).query(`
+    SELECT TOP 1 log_id, approval_level, approver_user_id
+    FROM tbl_approval_log
+    WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
+    ORDER BY log_id ASC
+  `);
+  const step = pending.recordset[0];
+
+  if (!step) {
+    // Booked at the Admin / HR step -> the trip is ready: tickets become
+    // visible to the traveler now. Otherwise (no Admin / HR step in the
+    // workflow) Admin / HR books after approval, as before.
+    const booked = await hasBookingInWorkflow(pool, requestId);
+    await pool.request()
+      .input('id', sql.Int, requestId)
+      .input('status', sql.VarChar, booked ? 'Ticket Uploaded' : 'HR Approved')
+      .query(`
+        UPDATE tbl_travel_requests
+        SET status = @status, approver_user_id = NULL, current_approval_level = NULL, current_step_since = GETUTCDATE()
+        WHERE request_id = @id
+      `);
+    if (booked) {
+      await releaseBookedTickets(pool, requestId);
+      await notifyTraveler(pool, ctx, `Your request #${requestId} is fully approved — your tickets / booking details are now available.`);
+      await notifyMappedHrAdmins(requestId, `Request #${requestId} is fully approved — the bookings are now visible to the traveler.`);
+    } else {
+      await notifyTraveler(pool, ctx, `Your request #${requestId} is fully approved — Admin / HR will now book it.`);
+      await notifyMappedHrAdmins(requestId, `Request #${requestId} is fully approved and ready for booking.`);
+    }
+    return { done: true, booked, level: null, approverName: null };
+  }
+
+  const isHr = step.approval_level === 'HRAdmin';
+  await pool.request()
+    .input('id', sql.Int, requestId)
+    .input('status', sql.VarChar, isHr ? 'Pending HR' : 'Pending Manager')
+    .input('approverId', sql.Int, isHr ? null : step.approver_user_id)
+    .input('level', sql.VarChar, step.approval_level)
+    .query(`
+      UPDATE tbl_travel_requests
+      SET status = @status, approver_user_id = @approverId, current_approval_level = @level, current_step_since = GETUTCDATE()
+      WHERE request_id = @id
+    `);
+
+  const label = roleLabel(step.approval_level);
+  if (isHr) {
+    await notifyMappedHrAdmins(requestId, `Request #${requestId} from ${ctx.requester_code} has reached Admin / HR — book your part (ticket / details + amount), then approve.`);
+    return { done: false, level: step.approval_level, approverName: 'Admin / HR' };
+  }
+  await notify(step.approver_user_id, Number(requestId), `Request #${requestId} from ${ctx.requester_code} is awaiting your approval (${label}).`);
+  return { done: false, level: step.approval_level, approverName: await employeeName(pool, step.approver_user_id) };
+}
+
+// ---------------------------------------------------------------------------
+// Admin / HR step done with a booking above policy -> Deviation workflow
+// ---------------------------------------------------------------------------
+
+/**
+ * Replaces the not-yet-reached steps of the request with the request
+ * type's Deviation workflow (Admin / HR steps left out — they just
+ * booked and approved). A role nobody is set up for is 'Skipped'; when
+ * nobody at all can act, the Main Admin decides.
+ * Call BEFORE activateNextStep.
+ * @returns {Promise<string[]>} labels of the deviation approvers, in order
+ */
+async function applyDeviationRouting(pool, requestId) {
+  const ctx = await loadRequestContext(pool, requestId);
+  await cancelPendingSteps(pool, requestId);
+  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Deviation');
+  const labels = [];
+
+  const insert = async (role, approverId, action, comment) => pool.request()
+    .input('requestId', sql.Int, requestId)
+    .input('level', sql.VarChar, role)
+    .input('approverId', sql.Int, approverId)
+    .input('action', sql.VarChar, action)
+    .input('comment', sql.NVarChar, comment)
+    .query(`
+      INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment, workflow_stage)
+      VALUES (@requestId, @level, @approverId, @action, @comment, 'Deviation')
+    `);
+
+  // Admin / HR steps left out: they just booked + approved.
+  const resolved = await resolveSteps(pool, ctx, steps.filter((token) => token !== 'HRAdmin'));
+  for (const step of resolved) {
+    // eslint-disable-next-line no-await-in-loop
+    await insert(step.role, step.approverId, step.action, step.comment);
+    if (step.action === 'Pending') labels.push(stepLabel(step));
+  }
+
+  if (labels.length === 0) {
+    const admin = (await pool.request().query(
+      "SELECT TOP 1 id FROM tbl_employees WHERE role = 'MainAdmin' AND is_active = 1 ORDER BY id"
+    )).recordset[0];
+    if (admin) {
+      await insert('MainAdmin', admin.id, 'Pending', null);
+      labels.push(roleLabel('MainAdmin'));
+    }
+  }
+  return labels;
+}
+
+// ---------------------------------------------------------------------------
+// Policy deviation on a booking amount (quotation)
+// ---------------------------------------------------------------------------
+
+/** Deviation steps that actually have someone to act, in order. */
+async function resolvedDeviationSteps(pool, ctx) {
+  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Deviation');
+  const resolved = await resolveSteps(pool, ctx, steps);
+  return resolved
+    .map((s, index) => ({ stepNo: index + 1, role: s.role, userId: s.approverId, action: s.action }))
+    .filter((s) => s.action === 'Pending');
+}
+
+// What a deviation is on: a vendor quotation, or a ticket / document
+// entry Admin / HR booked without a quotation (database/scripts/027).
+const DEVIATION_TARGETS = Object.freeze({
+  quote: { table: 'tbl_quotations', key: 'quote_id' },
+  ticket: { table: 'tbl_tickets', key: 'ticket_id' }
+});
+
+async function openDeviationStep(pool, ctx, target, step, message) {
+  const { table, key } = DEVIATION_TARGETS[target.kind];
+  await pool.request()
+    .input('id', sql.Int, target.id)
+    .input('stepNo', sql.Int, step.stepNo)
+    .input('level', sql.VarChar, step.role)
+    .input('approverId', sql.Int, step.userId)
+    .query(`
+      UPDATE ${table}
+      SET deviation_step_no = @stepNo, deviation_level = @level, deviation_approver_user_id = @approverId
+      WHERE ${key} = @id
+    `);
+  if (step.role === 'HRAdmin') return notifyMappedHrAdmins(ctx.request_id, message);
+  if (step.role === 'MainAdmin') {
+    const admins = await pool.request().query("SELECT id FROM tbl_employees WHERE role = 'MainAdmin' AND is_active = 1");
+    for (const a of admins.recordset) {
+      // eslint-disable-next-line no-await-in-loop
+      await notify(a.id, ctx.request_id, message);
+    }
+    return admins.recordset.map((a) => a.id);
+  }
+  await notify(step.userId, ctx.request_id, message);
+  return [step.userId];
+}
+
+/**
+ * A quotation above the policy limit: opens deviation step 1. When no
+ * one in the Deviation workflow is set up for this traveler, the Main
+ * Admin decides.
+ * @returns {Promise<{level: string, label: string}>}
+ */
+async function startDeviation(pool, requestId, target, message) {
+  const ctx = await loadRequestContext(pool, requestId);
+  const steps = await resolvedDeviationSteps(pool, ctx);
+  const first = steps[0] || { stepNo: 1, role: 'MainAdmin', userId: null };
+  await openDeviationStep(pool, ctx, target, first, `${message} — your approval is needed (policy deviation).`);
+  return { level: first.role, label: roleLabel(first.role) };
+}
+
+/**
+ * After a deviation step approved: opens the next step, if any.
+ * `row` carries deviation_level / deviation_step_no of the open step.
+ * @returns {Promise<{done: boolean, level?: string, label?: string}>}
+ */
+async function advanceDeviation(pool, requestId, target, row, message) {
+  const ctx = await loadRequestContext(pool, requestId);
+  // No level = sent before deviation workflows (Business Head only).
+  if (!row.deviation_level || row.deviation_level === 'MainAdmin') return { done: true };
+  const steps = await resolvedDeviationSteps(pool, ctx);
+  const next = steps.find((s) => s.stepNo > Number(row.deviation_step_no || 0));
+  if (!next) return { done: true };
+  await openDeviationStep(pool, ctx, target, next, `${message} — your approval is needed (policy deviation).`);
+  return { done: false, level: next.role, label: roleLabel(next.role) };
+}
+
+const startQuoteDeviation = (pool, requestId, quoteId, message) =>
+  startDeviation(pool, requestId, { kind: 'quote', id: quoteId }, message);
+const advanceQuoteDeviation = (pool, requestId, quote, message) =>
+  advanceDeviation(pool, requestId, { kind: 'quote', id: quote.quote_id }, quote, message);
+const startTicketDeviation = (pool, requestId, ticketId, message) =>
+  startDeviation(pool, requestId, { kind: 'ticket', id: ticketId }, message);
+const advanceTicketDeviation = (pool, requestId, ticket, message) =>
+  advanceDeviation(pool, requestId, { kind: 'ticket', id: ticket.ticket_id }, ticket, message);
+
+// ---------------------------------------------------------------------------
+// Preview (Book Travel review step)
+// ---------------------------------------------------------------------------
+
+async function previewWorkflow(pool, {
+  requestType, travelerUserId, requesterUserId = null, bookingFor, memberEmployeeIds = [], selectedBusinessHeadId = null
+}) {
+  const travelerResult = travelerUserId
+    ? await pool.request().input('id', sql.Int, travelerUserId).query(`
+        SELECT e.id, e.business_head_id,
+               CASE WHEN rm.is_active = 1 AND rm.id <> e.id THEN rm.id END AS reporting_manager_id
+        FROM tbl_employees e
+        LEFT JOIN tbl_employees rm ON rm.id = e.reporting_manager_id
+        WHERE e.id = @id
+      `)
+    : { recordset: [] };
+  const t = travelerResult.recordset[0] || {};
+  const ctx = {
+    booking_for: bookingFor,
+    reporting_manager_id: t.reporting_manager_id,
+    business_head_id: t.business_head_id,
+    traveler_ids: [travelerUserId].filter(Boolean),
+    requester_user_id: requesterUserId
+  };
+  let groupNote = null;
+  let businessHeadTravelling = false;
+  let businessHeadPicked = false;
+  if (bookingFor === 'Group') {
+    const travelerIds = [travelerUserId, ...memberEmployeeIds];
+    const group = await resolveGroupApprovers(pool, travelerIds, { leadTravelerId: travelerUserId, selectedBusinessHeadId });
+    ctx.group_manager_id = group.managerId;
+    ctx.group_business_head_id = group.businessHeadId;
+    ctx.traveler_ids = travelerIds.filter(Boolean);
+    groupNote = group.managerNote;
+    businessHeadTravelling = group.businessHeadTravelling;
+    businessHeadPicked = group.businessHeadPicked;
+  }
+
+  const workflow = await getAllWorkflows(pool);
+  const type = REQUEST_TYPES.includes(requestType) ? requestType : 'Car';
+  const describe = (s) => {
+    if (s.role === 'HRAdmin') return { role: s.role, label: roleLabel(s.role), approverName: 'Admin / HR (as per mapping)' };
+    const skipped = s.action === 'Skipped';
+    return {
+      role: s.role,
+      label: roleLabel(s.role),
+      approverName: s.approverName,
+      skipped: skipped && !s.approverId,
+      duplicate: skipped && Boolean(s.approverId),
+      note: s.comment
+    };
+  };
+  const approval = (await resolveSteps(pool, ctx, workflow[type].Approval)).map(describe);
+  const deviation = (await resolveSteps(pool, ctx, workflow[type].Deviation)).map(describe);
+  return { requestType: type, approval, deviation, groupNote, businessHeadTravelling, businessHeadPicked };
+}
+
+module.exports = {
+  REQUEST_TYPES,
+  STAGES,
+  WORKFLOW_ROLES,
+  WORKFLOW_ROLE_LABELS,
+  DEFAULT_WORKFLOW,
+  roleLabel,
+  requestTypeOf,
+  parseStep,
+  getAllWorkflows,
+  getWorkflowSteps,
+  validateWorkflowInput,
+  validateSpecificUsers,
+  workflowUserNames,
+  saveWorkflow,
+  loadRequestContext,
+  cancelPendingSteps,
+  startApprovalWorkflow,
+  activateNextStep,
+  applyDeviationRouting,
+  startQuoteDeviation,
+  advanceQuoteDeviation,
+  startTicketDeviation,
+  advanceTicketDeviation,
+  previewWorkflow,
+  resolveGroupApprovers,
+  listBusinessHeads,
+  notifyMappedHrAdmins
+};

@@ -1,0 +1,11 @@
+# https://github.com/rubamin/Travel_Desk.git
+node_modules/
+dist/
+build/
+.env
+*.log       
+# Secrets and user-uploaded files (Aadhaar / passport scans, bills, tickets)
+.vapid-keys.json
+backend/uploads/**
+!backend/uploads/**/
+!backend/uploads/**/.gitkeep

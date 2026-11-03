@@ -1,0 +1,476 @@
+/* ==========================================================================
+   Travel Desk — Global Theme
+   --------------------------------------------------------------------------
+   A single global stylesheet that overrides Bootstrap 5's default blue
+   theme with a modern, enterprise-grade Deep Indigo / Slate palette, and
+   layers on consistent spacing, shadows, and polish for cards, tables,
+   buttons, sidebars, navbars, badges, forms, and modals — across every
+   page in the app — WITHOUT having to rewrite each page's markup, since
+   every page already composes standard Bootstrap classes (card, btn,
+   table, badge, form-control, nav-pills, modal, etc.).
+
+   Import this AFTER bootstrap's CSS in main.jsx.
+   ========================================================================== */
+
+:root {
+  /* ---- Brand palette ---- */
+  --td-primary: #4f46e5;       /* Deep Indigo */
+  --td-primary-dark: #4338ca;
+  --td-primary-darker: #3730a3;
+  --td-primary-light: #6366f1;
+  --td-primary-tint: #eef2ff;  /* very light indigo, for hover/active surfaces */
+  --td-accent: #0ea5e9;        /* Sky accent, for secondary highlights */
+  --td-accent-2: #f59e0b;      /* Amber accent, for warnings/pending */
+
+  --td-success: #059669;
+  --td-success-tint: #ecfdf5;
+  --td-danger: #dc2626;
+  --td-danger-tint: #fef2f2;
+  --td-warning: #d97706;
+  --td-warning-tint: #fffbeb;
+  --td-info: #0284c7;
+  --td-info-tint: #f0f9ff;
+
+  /* ---- Neutrals / slate ---- */
+  --td-slate-900: #0f172a;
+  --td-slate-800: #1e293b;
+  --td-slate-700: #334155;
+  --td-slate-600: #475569;
+  --td-slate-500: #64748b;
+  --td-slate-400: #94a3b8;
+  --td-slate-300: #cbd5e1;
+  --td-slate-200: #e2e8f0;
+  --td-slate-100: #f1f5f9;
+  --td-slate-50: #f8fafc;
+
+  /* ---- Surfaces / elevation ---- */
+  --td-bg: #f5f6fb;
+  --td-surface: #ffffff;
+  --td-border: #e5e7f0;
+  --td-radius-sm: 8px;
+  --td-radius-md: 12px;
+  --td-radius-lg: 16px;
+
+  /* Height of .td-navbar (Navbar.jsx), used to pin .td-sidebar directly
+     beneath it. .td-navbar's own box height isn't a static number we can
+     read off the SCSS — it's padding-top/bottom: 0.65rem (set below)
+     plus whatever its tallest child renders at (brand text, search
+     input, notification bell, user menu, logout button), which shifts
+     with font rendering, zoom, and content like a long employeeName.
+     64px is a safe initial value; Sidebar.jsx measures the real
+     .td-navbar element on mount/resize with ResizeObserver and
+     overwrites this variable, so the sidebar always sits flush against
+     the actual rendered navbar instead of a guessed constant. */
+  --td-navbar-height: 64px;
+  --td-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --td-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.08);
+  --td-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --td-shadow-hover: 0 10px 24px rgba(79, 70, 229, 0.16);
+
+  /* ---- Bootstrap variable overrides (Bootstrap 5.3 CSS-var theming) ---- */
+  --bs-primary: var(--td-primary);
+  --bs-primary-rgb: 79, 70, 229;
+  --bs-success: var(--td-success);
+  --bs-success-rgb: 5, 150, 105;
+  --bs-danger: var(--td-danger);
+  --bs-danger-rgb: 220, 38, 38;
+  --bs-warning: var(--td-warning);
+  --bs-warning-rgb: 217, 119, 6;
+  --bs-info: var(--td-info);
+  --bs-info-rgb: 2, 132, 199;
+  --bs-body-bg: var(--td-bg);
+  --bs-body-color: var(--td-slate-700);
+  --bs-border-color: var(--td-border);
+  --bs-link-color: var(--td-primary);
+  --bs-link-hover-color: var(--td-primary-dark);
+}
+
+body {
+  background-color: var(--td-bg);
+  color: var(--td-slate-700);
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  color: var(--td-slate-900);
+  letter-spacing: -0.01em;
+}
+
+a {
+  color: var(--td-primary);
+}
+a:hover {
+  color: var(--td-primary-dark);
+}
+
+/* ==========================================================================
+   Buttons
+   ========================================================================== */
+.btn {
+  border-radius: var(--td-radius-sm);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: all 0.15s ease;
+}
+
+.btn-primary {
+  background-color: var(--td-primary);
+  border-color: var(--td-primary);
+  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.25);
+}
+.btn-primary:hover,
+.btn-primary:focus {
+  background-color: var(--td-primary-dark);
+  border-color: var(--td-primary-dark);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.3);
+  transform: translateY(-1px);
+}
+.btn-primary:active {
+  background-color: var(--td-primary-darker) !important;
+  border-color: var(--td-primary-darker) !important;
+  transform: translateY(0);
+}
+
+.btn-outline-primary {
+  color: var(--td-primary);
+  border-color: var(--td-primary);
+}
+.btn-outline-primary:hover {
+  background-color: var(--td-primary);
+  border-color: var(--td-primary);
+  color: #fff;
+}
+
+.btn-success { background-color: var(--td-success); border-color: var(--td-success); }
+.btn-success:hover { background-color: #047857; border-color: #047857; }
+
+.btn-danger { background-color: var(--td-danger); border-color: var(--td-danger); }
+.btn-danger:hover { background-color: #b91c1c; border-color: #b91c1c; }
+
+.btn-outline-danger { color: var(--td-danger); border-color: var(--td-danger); }
+.btn-outline-danger:hover { background-color: var(--td-danger); border-color: var(--td-danger); }
+
+.btn-outline-secondary {
+  color: var(--td-slate-600);
+  border-color: var(--td-slate-300);
+}
+.btn-outline-secondary:hover {
+  background-color: var(--td-slate-100);
+  border-color: var(--td-slate-400);
+  color: var(--td-slate-800);
+}
+
+.btn-outline-warning { color: var(--td-warning); border-color: var(--td-warning); }
+.btn-outline-info { color: var(--td-info); border-color: var(--td-info); }
+
+.btn-sm { border-radius: 6px; }
+
+.btn-outline-light {
+  border-color: rgba(255, 255, 255, 0.55);
+}
+.btn-outline-light:hover {
+  background-color: rgba(255, 255, 255, 0.15);
+  border-color: #fff;
+}
+
+/* ==========================================================================
+   Cards
+   ========================================================================== */
+.card {
+  background-color: var(--td-surface);
+  border: 1px solid var(--td-border);
+  border-radius: var(--td-radius-md);
+  box-shadow: var(--td-shadow-sm);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+/* Only lift/shadow cards that are meant to feel interactive (has hover-able
+   content like list rows) — plain static cards keep the calmer shadow. */
+.card.shadow-sm:hover,
+.card.shadow:hover {
+  box-shadow: var(--td-shadow-md);
+}
+
+.card-body {
+  padding: 1.5rem;
+}
+
+.card-header {
+  background-color: var(--td-surface);
+  border-bottom: 1px solid var(--td-border);
+  font-weight: 600;
+  color: var(--td-slate-900);
+}
+
+/* ==========================================================================
+   Tables
+   ========================================================================== */
+.table {
+  color: var(--td-slate-700);
+  margin-bottom: 0;
+}
+
+.table thead th,
+.table thead {
+  background-color: var(--td-slate-50);
+  color: var(--td-slate-600);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--td-border);
+  vertical-align: middle;
+}
+
+.table td,
+.table th {
+  padding: 0.9rem 1rem;
+  border-bottom: 1px solid var(--td-slate-100);
+  vertical-align: middle;
+}
+
+.table-hover tbody tr {
+  transition: background-color 0.12s ease;
+}
+.table-hover tbody tr:hover {
+  background-color: var(--td-primary-tint);
+}
+
+.table-light,
+.table > :not(caption) > * > * {
+  background-color: transparent;
+}
+
+.table-responsive {
+  border-radius: var(--td-radius-md);
+  /* Wide tables scroll sideways INSIDE this wrapper, never the page. */
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+/* Keep column headings on one line so wide tables get a proper
+   in-box horizontal scrollbar instead of crushed, wrapped headers. */
+.table-responsive > .table > thead th {
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Badges / status pills
+   ========================================================================== */
+.badge {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border-radius: 999px;
+  padding: 0.4em 0.85em;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+}
+
+.bg-primary { background-color: var(--td-primary) !important; }
+.bg-success { background-color: var(--td-success) !important; }
+.bg-danger { background-color: var(--td-danger) !important; }
+.bg-warning { background-color: var(--td-warning) !important; color: #fff !important; }
+.bg-info { background-color: var(--td-info) !important; color: #fff !important; }
+.bg-secondary { background-color: var(--td-slate-500) !important; }
+
+.text-primary { color: var(--td-primary) !important; }
+
+/* ==========================================================================
+   Forms
+   ========================================================================== */
+.form-control,
+.form-select {
+  border: 1px solid var(--td-slate-300);
+  border-radius: var(--td-radius-sm);
+  padding: 0.55rem 0.85rem;
+  color: var(--td-slate-800);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--td-primary-light);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+.form-control:disabled,
+.form-control[readonly] {
+  background-color: var(--td-slate-50);
+  color: var(--td-slate-500);
+}
+
+.form-label {
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: var(--td-slate-700);
+  margin-bottom: 0.4rem;
+}
+
+.form-check-input:checked {
+  background-color: var(--td-primary);
+  border-color: var(--td-primary);
+}
+.form-check-input:focus {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+
+.form-text {
+  color: var(--td-slate-500);
+  font-size: 0.8rem;
+}
+
+/* ==========================================================================
+   Nav pills (used for wizard steps like Book Travel)
+   ========================================================================== */
+.nav-pills .nav-link {
+  border-radius: 999px;
+  color: var(--td-slate-500);
+  font-weight: 500;
+  padding: 0.5rem 1.1rem;
+  margin-right: 0.4rem;
+  background-color: var(--td-slate-100);
+}
+.nav-pills .nav-link.active {
+  background-color: var(--td-primary) !important;
+  color: #fff !important;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.3);
+}
+
+/* ==========================================================================
+   Alerts
+   ========================================================================== */
+.alert {
+  border: none;
+  border-radius: var(--td-radius-sm);
+  border-left: 4px solid transparent;
+}
+.alert-success { background-color: var(--td-success-tint); color: #065f46; border-left-color: var(--td-success); }
+.alert-danger { background-color: var(--td-danger-tint); color: #991b1b; border-left-color: var(--td-danger); }
+.alert-warning { background-color: var(--td-warning-tint); color: #92400e; border-left-color: var(--td-warning); }
+.alert-info { background-color: var(--td-info-tint); color: #075985; border-left-color: var(--td-info); }
+
+/* ==========================================================================
+   Modals
+   ========================================================================== */
+.modal-content {
+  border: none;
+  border-radius: var(--td-radius-lg);
+  box-shadow: var(--td-shadow-lg);
+}
+.modal-header {
+  border-bottom: 1px solid var(--td-border);
+  padding: 1.25rem 1.5rem;
+}
+.modal-footer {
+  border-top: 1px solid var(--td-border);
+  padding: 1rem 1.5rem;
+}
+.modal-body {
+  padding: 1.5rem;
+}
+
+/* ==========================================================================
+   App shell — Navbar / Sidebar
+   ========================================================================== */
+/* <main> is a flex item next to the sidebar. Flex items default to
+   min-width: auto, i.e. they refuse to shrink below their widest child —
+   so one wide table stretched <main> past the viewport and the WHOLE PAGE
+   scrolled sideways, and every .table-responsive wrapper inside it was
+   useless (it was never narrower than its table). min-width: 0 lets
+   <main> shrink to the space left of the sidebar, so the
+   .table-responsive divs become the ones that scroll. overflow-x: auto
+   is a last-resort guard: if some non-table content is ever too wide,
+   <main> scrolls on its own and the page/body still never does. */
+.td-main {
+  min-width: 0;
+  overflow-x: auto;
+}
+.td-navbar {
+  background: linear-gradient(90deg, var(--td-primary) 0%, var(--td-primary-dark) 100%) !important;
+  box-shadow: var(--td-shadow-md);
+  padding-top: 0.65rem;
+  padding-bottom: 0.65rem;
+}
+.td-navbar .navbar-brand {
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+.td-navbar .form-control {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.td-navbar .form-control::placeholder {
+  color: rgba(255, 255, 255, 0.7);
+}
+.td-navbar .input-group-text {
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+
+.td-sidebar {
+  background-color: var(--td-surface);
+  border-right: 1px solid var(--td-border);
+  /* Pin the sidebar under the sticky navbar and give it its own fixed
+     height, independent of how tall <main> renders. Sticky (not fixed)
+     so it stays a normal flex child of the `.d-flex` row in AppLayout
+     — no width/offset math needed to line it up with <main>. */
+  position: sticky;
+  top: var(--td-navbar-height);
+  height: calc(100vh - var(--td-navbar-height));
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.td-sidebar .nav-link {
+  color: var(--td-slate-600);
+  font-weight: 500;
+  font-size: 0.92rem;
+  border-radius: var(--td-radius-sm);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.td-sidebar .nav-link:hover {
+  background-color: var(--td-slate-100);
+  color: var(--td-slate-900);
+}
+.td-sidebar .nav-link.active {
+  background: var(--td-primary-tint) !important;
+  color: var(--td-primary-dark) !important;
+  font-weight: 600;
+}
+.td-sidebar .nav-link.active svg {
+  color: var(--td-primary-dark);
+}
+
+.auth-brand-badge {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--td-radius-md);
+  background: linear-gradient(135deg, var(--td-primary), var(--td-primary-dark));
+  color: #fff;
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: 0.02em;
+}
+
+.auth-shell {
+  background: radial-gradient(circle at top left, #eef2ff 0%, #f5f6fb 45%, #f5f6fb 100%);
+}
+.auth-card {
+  border-radius: var(--td-radius-lg);
+}
+
+/* ==========================================================================
+   Misc polish
+   ========================================================================== */
+.text-muted { color: var(--td-slate-500) !important; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--td-slate-300);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--td-slate-400); }

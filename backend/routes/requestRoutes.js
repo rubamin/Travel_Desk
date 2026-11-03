@@ -1,0 +1,51 @@
+const express = require('express');
+const {
+  listRequests,
+  getRequestById,
+  getRequestHistory,
+  createTravelRequest,
+  updateTravelRequest,
+  deleteTravelRequest,
+  submitTravelRequest
+} = require('../controllers/requestController');
+const { listTicketsForRequest, getHrStep } = require('../controllers/ticketsController');
+const { listRequestFiles, getRequestFile } = require('../controllers/fileController');
+const { markRequestCompleted, createExpenseClaim, getClaimForRequest } = require('../controllers/expenseClaimController');
+const { managerDecision, hrDecision, bhDecision } = require('../controllers/approvalController');
+const { getVisaDocumentStatus, uploadVisaDocuments } = require('../controllers/visaController');
+const { authenticate, authorize } = require('../middleware/authMiddleware');
+const { uploadRequestAttachments, uploadVisaDocuments: uploadVisaDocumentsMiddleware } = require('../middleware/uploadMiddleware');
+const { LOGIN_ROLES } = require('../utils/rbac');
+const { requireExpenseModule } = require('../utils/features');
+
+const router = express.Router();
+
+// Any logged-in Employee/BusinessHead/HRAdmin/MainAdmin/Finance. Vendors
+// never reach this route — they only ever hold a scoped link/session
+// token (see vendorRoutes.js).
+router.use(authenticate, authorize(...LOGIN_ROLES));
+
+router.get('/', listRequests);
+// multipart/form-data: requestData (JSON) + aadhaar (1 file) + attachments (0+)
+router.post('/', uploadRequestAttachments, createTravelRequest);
+router.get('/:id', getRequestById);
+router.put('/:id', updateTravelRequest);
+router.delete('/:id', deleteTravelRequest);
+router.post('/:id/submit', submitTravelRequest);
+router.post('/:id/manager-decision', managerDecision);
+router.post('/:id/hr-decision', hrDecision);
+router.post('/:id/bh-decision', bhDecision);
+router.get('/:id/history', getRequestHistory);
+router.get('/:id/visa-documents', getVisaDocumentStatus);
+router.post('/:id/visa-documents', uploadVisaDocumentsMiddleware, uploadVisaDocuments);
+router.get('/:id/tickets', listTicketsForRequest);
+router.get('/:id/hr-step', getHrStep);
+// Every uploaded document / ticket / bill on a request: list, view, download.
+router.get('/:id/files', listRequestFiles);
+router.get('/:id/files/:kind/:fileId', getRequestFile);
+router.post('/:id/mark-completed', markRequestCompleted);
+// Expense claims: refused (404) while EXPENSE_MODULE_ENABLED is off.
+router.post('/:id/expense-claim', requireExpenseModule, createExpenseClaim);
+router.get('/:id/expense-claim', requireExpenseModule, getClaimForRequest);
+
+module.exports = router;

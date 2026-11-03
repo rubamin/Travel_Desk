@@ -1,0 +1,108 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import RequestTable from '../components/requests/RequestTable';
+import Pagination from '../components/admin/Pagination';
+import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
+import { EXPENSE_MODULE_ENABLED } from '../utils/features';
+
+// Statuses that can't happen while the expense module is off.
+const HIDDEN_STATUSES = EXPENSE_MODULE_ENABLED ? [] : ['Expense Pending', 'Finance Approved', 'Settled'];
+
+const SCOPES = [
+  { key: 'all', label: 'All Visible to Me' },
+  { key: 'mine', label: 'My Requests' },
+  { key: 'pending', label: 'Pending My Action' },
+  { key: 'completed', label: 'Completed' }
+];
+
+const RequestList = () => {
+  const { role } = useAuth();
+  const [searchParams] = useSearchParams();
+  const [scope, setScope] = useState(searchParams.get('scope') || 'mine');
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [status, setStatus] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadRequests = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const params = { page, pageSize: 10, search, status };
+      if (scope !== 'all') params.scope = scope;
+
+      const response = await api.get('/requests', { params });
+      setRows(response.data.rows);
+      setTotalPages(response.data.totalPages);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load requests.');
+    } finally {
+      setLoading(false);
+    }
+  }, [scope, search, status, page]);
+
+  useEffect(() => { loadRequests(); }, [loadRequests]);
+
+  return (
+    <div className="p-4">
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <h2 className="fw-bold mb-1">Travel Requests</h2>
+          <p className="text-muted mb-0">{role === 'MainAdmin' ? 'All requests across the organization.' : 'Requests relevant to you.'}</p>
+        </div>
+        <Link to="/travel-request" className="btn btn-primary">+ Book Travel</Link>
+      </div>
+
+      <ul className="nav nav-pills mb-3">
+        {SCOPES.map((s) => (
+          <li className="nav-item" key={s.key}>
+            <button
+              className={`nav-link ${scope === s.key ? 'active' : ''}`}
+              type="button"
+              onClick={() => { setScope(s.key); setPage(1); }}
+            >
+              {s.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      <div className="card border-0 shadow-sm">
+        <div className="card-body">
+          <div className="d-flex gap-2 mb-3 flex-wrap">
+            <input
+              className="form-control"
+              style={{ maxWidth: '320px' }}
+              placeholder="Search by request #, name, or city..."
+              value={search}
+              onChange={(e) => { setPage(1); setSearch(e.target.value); }}
+            />
+            <select
+              className="form-select"
+              style={{ maxWidth: '220px' }}
+              value={status}
+              onChange={(e) => { setPage(1); setStatus(e.target.value); }}
+            >
+              <option value="">All Statuses</option>
+              {REQUEST_STATUSES.filter((s) => !HIDDEN_STATUSES.includes(s)).map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            </select>
+            {loading && <span className="text-muted small align-self-center">Loading...</span>}
+          </div>
+
+          {error && <div className="alert alert-danger">{error}</div>}
+
+          <RequestTable rows={rows} />
+
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default RequestList;
