@@ -5,6 +5,8 @@
 // MAIL_DEV_LOG=true always logs instead of sending (local testing only).
 // Emails sent with `required: true` (account and password emails) never
 // fall back silently: they throw when SMTP isn't configured.
+// MAIL_REDIRECT_TO=<address> (UAT) sends every email to that address
+// instead of the real recipient — see applyRedirect below.
 // ==========================================================
 let nodemailer;
 try {
@@ -55,12 +57,49 @@ function getTransport() {
   });
 }
 
+// ---- UAT redirect -------------------------------------------------
+// MAIL_REDIRECT_TO=someone@company.com sends EVERY e-mail (notifications,
+// reminders, sign-in / password e-mails, vendor e-mails) to that one
+// address instead of the real recipient. The subject and a yellow banner
+// at the top show who it was really meant for. Leave it empty in
+// production so e-mails go to the real people again.
+function getRedirectAddress() {
+  return String(process.env.MAIL_REDIRECT_TO || '').trim();
+}
+
+const escapeHtml = (value) => String(value).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function applyRedirect({ to, subject, html, text }) {
+  const redirectTo = getRedirectAddress();
+  if (!redirectTo) return { to, subject, html, text };
+
+  const original = [].concat(to || []).filter(Boolean).join(', ') || '(no recipient)';
+  const note = `UAT: this e-mail was meant for ${original} — redirected to ${redirectTo}.`;
+  const banner = `<div style="background:#fff3cd;border:1px solid #ffe08a;color:#664d03;padding:10px 14px;margin:0 0 12px;font:14px Arial,sans-serif;">
+    <strong>UAT</strong> — this e-mail was meant for <strong>${escapeHtml(original)}</strong> (redirected to ${escapeHtml(redirectTo)}).</div>`;
+
+  let newHtml = html;
+  if (html) {
+    newHtml = /<body[^>]*>/i.test(html) ? html.replace(/<body[^>]*>/i, (tag) => `${tag}${banner}`) : `${banner}${html}`;
+  }
+
+  return {
+    to: redirectTo,
+    subject: `[UAT → ${original}] ${subject || ''}`,
+    html: newHtml,
+    text: text ? `${note}\n\n${text}` : (html ? undefined : note)
+  };
+}
+
 /**
  * Send an email. Falls back to console logging when SMTP isn't configured
  * (or MAIL_DEV_LOG=true). With `required: true` a missing SMTP setup
  * throws instead, and any send failure always throws.
  */
-async function sendMail({ to, subject, html, text, required = false }) {
+async function sendMail(message) {
+  const { required = false } = message;
+  const { to, subject, html, text } = applyRedirect(message);
+
   if (isDevLogEnabled()) {
     return logEmail({ to, subject, html, text }, 'MAIL_DEV_LOG=true');
   }
