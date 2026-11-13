@@ -34,6 +34,11 @@ const EmployeeMaster = () => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
+  // '' = all, 'active', 'inactive' — "Inactive" is where bulk-uploaded employees wait.
+  const [statusFilter, setStatusFilter] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [activating, setActivating] = useState(false);
+  const [activationResults, setActivationResults] = useState([]);
   const [dropdown, setDropdown] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -44,7 +49,7 @@ const EmployeeMaster = () => {
   const loadEmployees = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search } });
+      const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search, status: statusFilter } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
@@ -52,7 +57,7 @@ const EmployeeMaster = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search]);
+  }, [page, search, statusFilter]);
 
   const loadDropdown = useCallback(async () => {
     try {
@@ -139,6 +144,44 @@ const EmployeeMaster = () => {
     }
   };
 
+  const isActive = (row) => row.is_active === true || row.is_active === 1;
+  const inactiveOnPage = rows.filter((r) => !isActive(r));
+  const allInactiveOnPageSelected = inactiveOnPage.length > 0 && inactiveOnPage.every((r) => selectedIds.includes(r.id));
+
+  const toggleSelected = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const toggleSelectPage = () => {
+    const pageIds = inactiveOnPage.map((r) => r.id);
+    setSelectedIds((prev) => (allInactiveOnPageSelected
+      ? prev.filter((id) => !pageIds.includes(id))
+      : [...new Set([...prev, ...pageIds])]));
+  };
+
+  // Bulk-uploaded employees are created inactive with no e-mail; activating
+  // is what sends their login ID + temporary password.
+  const activate = async (ids, label) => {
+    if (ids.length === 0) return;
+    const question = `Activate ${label}?\n\nAnyone who has not set their own password yet gets the login ID and a temporary password by e-mail now.`;
+    if (!window.confirm(question)) return;
+    setMessage('');
+    setActivationResults([]);
+    setActivating(true);
+    try {
+      const response = await api.post('/admin/employees/activate', { ids });
+      setMessage(response.data.message);
+      setActivationResults(ids.length > 1 ? (response.data.results || []).filter((r) => r.status !== 'activated') : []);
+      setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to activate.');
+      setActivationResults((err.response?.data?.results || []).filter((r) => r.status !== 'activated'));
+    } finally {
+      setActivating(false);
+      loadEmployees();
+      loadDropdown();
+    }
+  };
+
   const handleDeactivate = async (row) => {
     if (!window.confirm(`Deactivate ${row.employee_name} (${row.employee_code})? This is a soft delete.`)) return;
     try {
@@ -160,11 +203,18 @@ const EmployeeMaster = () => {
       </div>
 
       {message && <div className="alert alert-info">{message}</div>}
+      {activationResults.length > 0 && (
+        <div className="alert alert-warning small">
+          <ul className="mb-0">
+            {activationResults.map((r) => <li key={r.id}>{r.message}</li>)}
+          </ul>
+        </div>
+      )}
 
       <BulkUploadPanel
         title="Upload Employee Master"
         expectedColumns="Employee Code, Employee Name, Official Email ID, Mobile Number, Designation, Grade, Department, Profit Center, Company Code, Plant / Location, Reporting Manager (approves their requests), Business Head, Role (optional), Date of Birth (optional, dd/mm/yyyy)"
-        hint="Managers can be an Employee Code or a name (e.g. Chokshi, Payal Hemil). Upload Org Master first — every Profit Center must exist there. The full master workbook can be uploaded as-is."
+        hint="Managers can be an Employee Code or a name (e.g. Chokshi, Payal Hemil). Upload Org Master first — every Profit Center must exist there. The full master workbook can be uploaded as-is. New employees are created INACTIVE and no e-mail is sent — activate them below (Status: Inactive) when ready; the sign-in e-mail goes out on activation. Existing employees keep their current status."
         onUpload={async (file) => {
           const formData = new FormData();
           formData.append('file', file);
@@ -267,21 +317,56 @@ const EmployeeMaster = () => {
 
       <div className="card border-0 shadow-sm">
         <div className="card-body">
-          <div className="d-flex justify-content-between align-items-center mb-3">
-            <input
-              className="form-control"
-              style={{ maxWidth: '320px' }}
-              placeholder="Search by code, name, or email..."
-              value={search}
-              onChange={(e) => { setPage(1); setSearch(e.target.value); }}
-            />
-            {loading && <span className="text-muted small">Loading...</span>}
+          <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+            <div className="d-flex gap-2 align-items-center">
+              <input
+                className="form-control"
+                style={{ maxWidth: '320px' }}
+                placeholder="Search by code, name, or email..."
+                value={search}
+                onChange={(e) => { setPage(1); setSearch(e.target.value); }}
+              />
+              <select
+                className="form-select"
+                style={{ maxWidth: '160px' }}
+                value={statusFilter}
+                onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}
+              >
+                <option value="">All statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              {loading && <span className="text-muted small">Loading...</span>}
+            </div>
+            <div className="d-flex gap-2 align-items-center">
+              {selectedIds.length > 0 && (
+                <button className="btn btn-sm btn-link" type="button" onClick={() => setSelectedIds([])}>Clear selection</button>
+              )}
+              <button
+                className="btn btn-success btn-sm"
+                type="button"
+                disabled={selectedIds.length === 0 || activating}
+                onClick={() => activate(selectedIds, `${selectedIds.length} selected employee(s)`)}
+              >
+                {activating ? 'Activating...' : `Activate selected (${selectedIds.length})`}
+              </button>
+            </div>
           </div>
 
           <div className="table-responsive">
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th style={{ width: 1 }}>
+                    <input
+                      type="checkbox"
+                      className="form-check-input"
+                      title="Select every inactive employee on this page"
+                      checked={allInactiveOnPageSelected}
+                      onChange={toggleSelectPage}
+                      disabled={inactiveOnPage.length === 0}
+                    />
+                  </th>
                   <th>Code</th>
                   <th>Name</th>
                   <th>Email</th>
@@ -296,6 +381,16 @@ const EmployeeMaster = () => {
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.id} className={row.is_active ? '' : 'text-muted'}>
+                    <td>
+                      {!isActive(row) && (
+                        <input
+                          type="checkbox"
+                          className="form-check-input"
+                          checked={selectedIds.includes(row.id)}
+                          onChange={() => toggleSelected(row.id)}
+                        />
+                      )}
+                    </td>
                     <td>{row.employee_code}</td>
                     <td>{row.employee_name}</td>
                     <td>{row.official_email}</td>
@@ -321,12 +416,21 @@ const EmployeeMaster = () => {
                           <button className="btn btn-sm btn-outline-secondary me-2" onClick={() => handleEmailNewPassword(row)} type="button">E-mail new password</button>
                           <button className="btn btn-sm btn-outline-danger" onClick={() => handleDeactivate(row)} type="button">Deactivate</button>
                         </>
-                      ) : null}
+                      ) : (
+                        <button
+                          className="btn btn-sm btn-outline-success"
+                          onClick={() => activate([row.id], `${row.employee_name} (${row.employee_code})`)}
+                          type="button"
+                          disabled={activating}
+                        >
+                          Activate
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
                 {rows.length === 0 && !loading && (
-                  <tr><td colSpan={9} className="text-center text-muted py-4">No employees found.</td></tr>
+                  <tr><td colSpan={10} className="text-center text-muted py-4">No employees found.</td></tr>
                 )}
               </tbody>
             </table>

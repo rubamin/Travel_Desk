@@ -38,13 +38,16 @@ const listEmployees = async (req, res) => {
     const pool = await connectDB();    const { page, pageSize, offset } = parsePagination(req.query);
     const search = (req.query.search || '').trim();
     const searchLike = `%${search}%`;
+    // ?status=active | inactive (anything else = all)
+    const status = String(req.query.status || '').toLowerCase();
+    const statusSql = status === 'active' ? ' AND e.is_active = 1' : status === 'inactive' ? ' AND e.is_active = 0' : '';
 
     const countRequest = pool.request();
     countRequest.input('searchLike', sql.NVarChar, searchLike);
     const countResult = await countRequest.query(`
       SELECT COUNT(*) AS totalCount
       FROM tbl_employees e
-      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}
     `);
 
     const listRequest = pool.request();
@@ -67,7 +70,7 @@ const listEmployees = async (req, res) => {
       FROM tbl_employees e
       LEFT JOIN tbl_employees rm ON rm.id = e.reporting_manager_id
       LEFT JOIN tbl_employees bh ON bh.id = e.business_head_id
-      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}
       ORDER BY e.id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);
@@ -386,8 +389,11 @@ const deactivateEmployee = async (req, res) => {
  *      transaction. If any row fails at the database level partway
  *      through, the WHOLE transaction rolls back — a bad file never
  *      partially commits.
- *   3. After commit, each NEW employee is emailed their login ID and a
- *      random temporary password (see emailNewAccounts).
+ *   3. NEW employees are created INACTIVE and NO e-mail is sent. The
+ *      Main Admin activates them from Employee Master (one by one or
+ *      several at once); the sign-in e-mail goes out at activation
+ *      (activateEmployees). Existing employees are updated and keep
+ *      their current Active / Inactive status.
  */
 const bulkUploadEmployees = async (req, res) => {
   if (!req.file) {
@@ -544,7 +550,6 @@ const bulkUploadEmployees = async (req, res) => {
   try {
     await transaction.begin();
     const rowMessages = new Map();
-    const newAccounts = [];
 
     for (const row of validRows) {
       const request = new sql.Request(transaction);
@@ -568,40 +573,42 @@ const bulkUploadEmployees = async (req, res) => {
           SET employee_name = @employee_name, official_email = @official_email,
               mobile_number = @mobile_number, designation = @designation, grade = @grade,
               department = @department, profit_center = @profit_center, company_code = @company_code,
-              plant_location = @plant_location, role = @role, is_active = 1,
+              plant_location = @plant_location, role = @role,
               date_of_birth = COALESCE(@date_of_birth, date_of_birth)
           WHERE employee_code = @employee_code
         `);
         rowMessages.set(row.employeeCode, ['Updated.']);
       } else {
-        const tempPassword = generateTempPassword();
+        // Inactive, with a random password nobody is ever told: the real
+        // temporary password is generated and e-mailed at activation.
         // eslint-disable-next-line no-await-in-loop
-        request.input('password', sql.VarChar, await hashPassword(tempPassword));
+        request.input('password', sql.VarChar, await hashPassword(generateTempPassword()));
         // eslint-disable-next-line no-await-in-loop
         await request.query(`
           INSERT INTO tbl_employees (
             employee_code, employee_name, official_email, mobile_number, designation,
             grade, department, profit_center, company_code, plant_location, role, password,
-            must_change_password, password_changed_at, date_of_birth
+            must_change_password, password_changed_at, date_of_birth, is_active
           )
           VALUES (
             @employee_code, @employee_name, @official_email, @mobile_number, @designation,
             @grade, @department, @profit_center, @company_code, @plant_location, @role, @password,
-            1, SYSUTCDATETIME(), @date_of_birth
+            1, SYSUTCDATETIME(), @date_of_birth, 0
           )
         `);
         // eslint-disable-next-line no-await-in-loop
         await recordAudit(null, req.user.userId, AUTH_AUDIT_ACTIONS.USER_CREATED, null,
-          `${row.employeeCode} (${row.officialEmail}) - bulk upload`, transaction);
-        newAccounts.push({ code: row.employeeCode, name: row.employeeName, email: row.officialEmail, tempPassword });
-        rowMessages.set(row.employeeCode, ['Created.']);
+          `${row.employeeCode} (${row.officialEmail}) - bulk upload, inactive`, transaction);
+        rowMessages.set(row.employeeCode, ['Created (Inactive — activate to send the sign-in e-mail).']);
       }
     }
 
     // Fresh directory (includes the rows just written) for manager lookups.
+    // New rows are inactive, so "this file's rows" are added to the active ones.
+    const fileCodes = new Set(validRows.map((r) => String(r.employeeCode)));
     const directory = (await new sql.Request(transaction).query(
-      'SELECT id, employee_code, employee_name FROM tbl_employees WHERE is_active = 1'
-    )).recordset;
+      'SELECT id, employee_code, employee_name, is_active FROM tbl_employees'
+    )).recordset.filter((e) => e.is_active || fileCodes.has(String(e.employee_code)));
     const resolveManager = (ref, label, selfCode) => {
       const result = resolveEmployeeRef(directory, ref);
       if (result.id && String(result.code) === String(selfCode)) {
@@ -636,10 +643,12 @@ const bulkUploadEmployees = async (req, res) => {
     }
 
     await transaction.commit();
-    await emailNewAccounts(newAccounts, report);
 
+    const createdCount = validRows.filter((r) => !r.isUpdate).length;
     return res.status(200).json({
-      message: 'Bulk upload complete.',
+      message: createdCount
+        ? `Bulk upload complete. ${createdCount} new employee(s) were created as Inactive — no e-mail was sent. Activate them from the list below; the sign-in e-mail goes out on activation.`
+        : 'Bulk upload complete.',
       totalRows: rows.length,
       successCount: report.filter((r) => r.status === 'success').length,
       errorCount: report.filter((r) => r.status === 'error').length,
@@ -663,29 +672,93 @@ const bulkUploadEmployees = async (req, res) => {
   }
 };
 
+const USER_ACTIVATED_ACTION = 'UserActivated';
+
 /**
- * Emails the sign-in details to every employee a bulk upload created.
- * Runs after commit, so one failed email never undoes the whole file:
- * that row gets a warning, keeps "Password not set yet", and the admin
- * uses "E-mail new password" for it. Nobody can sign in without the
- * emailed password, so an unsent one is never a security gap.
+ * Activates one employee.
+ *  - Never set their own password (must_change_password = 1, e.g. created
+ *    by a bulk upload): a new temporary password is generated and e-mailed
+ *    BEFORE commit — if the e-mail fails, they stay inactive.
+ *  - Already has their own password (was deactivated earlier): just
+ *    activated, no e-mail.
+ * @returns {Promise<{id:number, status:'activated'|'skipped'|'error', message:string}>}
  */
-async function emailNewAccounts(newAccounts, report) {
-  const resultByCode = new Map();
-  for (const account of newAccounts) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await sendNewAccountEmail({ name: account.name, email: account.email, tempPassword: account.tempPassword });
-      resultByCode.set(account.code, 'Sign-in details emailed.');
-    } catch (error) {
-      resultByCode.set(account.code,
-        `Warning: sign-in email not sent (${error.message}) - use "E-mail new password".`);
+async function activateOne(id, actorUserId) {
+  const account = await findAccountById(id);
+  if (!account) return { id, status: 'error', message: 'Employee not found.' };
+  const who = `${account.employee_name} (${account.employee_code})`;
+  if (account.is_active) return { id, status: 'skipped', message: `${who} is already active.` };
+
+  const sendCredentials = Boolean(account.must_change_password);
+  try {
+    await withTransaction(async (tx) => {
+      const tempPassword = sendCredentials ? generateTempPassword() : null;
+      if (sendCredentials) {
+        await replacePassword(tx, { account, newPassword: tempPassword, mustChange: true });
+      }
+      await new sql.Request(tx).input('id', sql.Int, id)
+        .query('UPDATE tbl_employees SET is_active = 1 WHERE id = @id');
+      await recordAudit(null, actorUserId, USER_ACTIVATED_ACTION, null,
+        `${account.employee_code} (${account.official_email})${sendCredentials ? ' - sign-in e-mail sent' : ''}`, tx);
+      // Sent before commit: if the e-mail fails, the employee stays inactive.
+      if (sendCredentials) {
+        await sendNewAccountEmail({ name: account.employee_name, email: account.official_email, tempPassword });
+      }
+    });
+  } catch (error) {
+    if (error instanceof EmailDeliveryError) {
+      return { id, status: 'error', message: `${who} NOT activated: the sign-in e-mail could not be sent (${error.message}).` };
     }
+    throw error;
   }
-  report.forEach((entry) => {
-    if (resultByCode.has(entry.code)) entry.message = `${entry.message} ${resultByCode.get(entry.code)}`;
-  });
+  return {
+    id,
+    status: 'activated',
+    message: sendCredentials
+      ? `${who} activated — login ID and temporary password e-mailed to ${account.official_email}.`
+      : `${who} activated (they already have their own password — no e-mail sent).`
+  };
 }
+
+/**
+ * POST /api/admin/employees/activate
+ * Body: { ids: number[] } — one or many (e.g. everyone a bulk upload created).
+ */
+const activateEmployees = async (req, res) => {
+  const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : [])
+    .map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (ids.length === 0) return res.status(400).json({ message: 'Select at least one employee to activate.' });
+  if (ids.length > 500) return res.status(400).json({ message: 'Activate at most 500 employees at a time.' });
+
+  const results = [];
+  try {
+    for (const id of ids) {
+      // One by one: each gets its own transaction + e-mail, so one failed
+      // e-mail never blocks the others.
+      // eslint-disable-next-line no-await-in-loop
+      results.push(await activateOne(id, req.user.userId));
+    }
+  } catch (error) {
+    console.error('Failed to activate employees:', error);
+    return res.status(500).json({
+      message: `Server error while activating employees (${results.filter((r) => r.status === 'activated').length} activated before the error).`,
+      results
+    });
+  }
+
+  const activated = results.filter((r) => r.status === 'activated').length;
+  const failed = results.filter((r) => r.status === 'error').length;
+  const skipped = results.filter((r) => r.status === 'skipped').length;
+  const summary = [`${activated} activated`, failed ? `${failed} failed` : '', skipped ? `${skipped} already active` : '']
+    .filter(Boolean).join(', ');
+  return res.status(failed && !activated ? 502 : 200).json({
+    message: ids.length === 1 ? results[0].message : `Activation done — ${summary}.`,
+    activated,
+    failed,
+    skipped,
+    results
+  });
+};
 
 /**
  * Turns a manager reference from the sheet into an employee id. The
@@ -732,5 +805,6 @@ module.exports = {
   emailNewPassword,
   updateEmployee,
   deactivateEmployee,
+  activateEmployees,
   bulkUploadEmployees
 };

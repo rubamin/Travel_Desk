@@ -6,6 +6,7 @@ const {
   emailNewPassword,
   updateEmployee,
   deactivateEmployee,
+  activateEmployees,
   bulkUploadEmployees
 } = require('../../controllers/masterData/employeeController');
 const { authenticate, authorize } = require('../../middleware/authMiddleware');
@@ -20,6 +21,8 @@ router.get('/dropdown', getEmployeeDropdown);
 router.get('/', listEmployees);
 router.post('/', createEmployee);
 router.post('/bulk-upload', uploadSingleFile('file'), bulkUploadEmployees);
+// Bulk-uploaded employees start inactive; activating sends the sign-in e-mail.
+router.post('/activate', activateEmployees);
 router.post('/:id/email-password', emailNewPassword);
 router.put('/:id', updateEmployee);
 router.delete('/:id', deactivateEmployee);

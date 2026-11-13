@@ -11,7 +11,7 @@ const { parsePagination, buildPaginatedResponse } = require('../../utils/paginat
 const { SERVICE_TYPES } = require('../../utils/serviceTypes');
 const { resolveHRAdminsForRequest } = require('../../utils/hrRouting');
 const { ROLES } = require('../../utils/rbac');
-const { listDelegations, saveDelegation, removeDelegation } = require('../../utils/mappingDelegation');
+const { listDelegations, getLeaveStatuses, saveDelegation, removeDelegation } = require('../../utils/mappingDelegation');
 
 // HR Admin mappings use the travel service types; Finance users get a
 // 'Finance' mapping per profit center (which claims they verify / pay).
@@ -300,7 +300,7 @@ const listAssignableUsers = async (req, res) => {
   try {
     const pool = await connectDB();
     const result = await pool.request().query(`
-      SELECT id, employee_code, employee_name, role
+      SELECT id, employee_code, employee_name, official_email, role
       FROM tbl_employees
       WHERE is_active = 1 AND role IN ('HRAdmin', 'Finance')
       ORDER BY role, employee_name
@@ -446,26 +446,248 @@ const saveUserMappings = async (req, res) => {
   }
 };
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+// ---------------------------------------------------------------------
+// Contact-sheet view (Service | Profit Centers | Responsible Person |
+// Email ID | Alternate). One row = one Service + Responsible Person with
+// ALL its profit centers together; underneath it is still one
+// tbl_hr_admin_service_mapping row per Service x Profit Center, so
+// routing (utils/hrRouting.js) and access checks are unchanged.
+// ---------------------------------------------------------------------
+
+// Row order of the sheet.
+const SERVICE_ORDER = ['Car', 'Flight-Domestic', 'Flight-International', 'Hotel', 'Train', FINANCE_MAPPING_TYPE];
+
+const toIdList = (value) => [...new Set((Array.isArray(value) ? value : [])
+  .map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+
+/**
+ * GET /api/admin/hr-admin-mapping/service-groups
+ */
+const listServiceGroups = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const result = await pool.request().query(`
+      SELECT m.mapping_id, m.user_id, m.service_type, m.profit_center_or_location,
+             e.employee_code, e.employee_name, e.official_email, e.role, e.is_active AS user_active
+      FROM tbl_hr_admin_service_mapping m
+      INNER JOIN tbl_employees e ON e.id = m.user_id
+      WHERE m.is_active = 1
+    `);
+
+    const groups = new Map();
+    for (const row of result.recordset) {
+      const groupKey = `${row.service_type}||${row.user_id}`;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          group_key: groupKey,
+          service_type: row.service_type,
+          user_id: row.user_id,
+          employee_code: row.employee_code,
+          employee_name: row.employee_name,
+          official_email: row.official_email,
+          role: row.role,
+          user_active: Boolean(row.user_active),
+          mapping_ids: [],
+          profit_centers: []
+        });
+      }
+      const g = groups.get(groupKey);
+      g.mapping_ids.push(row.mapping_id);
+      g.profit_centers.push(row.profit_center_or_location);
+    }
+
+    const delegations = await listDelegations(pool);
+    const leaves = await getLeaveStatuses(pool);
+    const orderOf = (t) => {
+      const i = SERVICE_ORDER.indexOf(t);
+      return i === -1 ? SERVICE_ORDER.length : i;
+    };
+    const rows = [...groups.values()]
+      .map((g) => ({
+        ...g,
+        profit_centers: g.profit_centers.sort((a, b) => (a === 'ALL' ? -1 : b === 'ALL' ? 1 : a.localeCompare(b))),
+        alternate: delegations.get(g.user_id) || null,
+        leave: leaves.get(g.user_id) || null
+      }))
+      .sort((a, b) => orderOf(a.service_type) - orderOf(b.service_type)
+        || a.employee_name.localeCompare(b.employee_name));
+
+    return res.status(200).json({ rows });
+  } catch (error) {
+    console.error('Failed to list mapping service groups:', error);
+    return res.status(500).json({ message: 'Server error while listing mappings.' });
+  }
+};
+
+/**
+ * PUT /api/admin/hr-admin-mapping/service-group
+ * Body: {
+ *   mapping_ids: number[],   // rows of the sheet row being edited ([] = new row)
+ *   service_type: string,
+ *   user_id: number,         // Responsible Person
+ *   profit_centers: string[]
+ * }
+ * Afterwards the sheet row is exactly: this service, this person, these
+ * profit centers. Old rows of the edited sheet row that are no
+ * longer wanted are deactivated (never hard-deleted). A profit center
+ * already actively mapped for this service in ANOTHER sheet row is a
+ * conflict (409) and nothing is saved — one owner per Service + Profit
+ * Center, as before.
+ */
+const saveServiceGroup = async (req, res) => {
+  const mappingIds = toIdList(req.body?.mapping_ids);
+  const serviceType = String(req.body?.service_type || '').trim();
+  const userId = Number(req.body?.user_id);
+  const rawProfitCenters = [...new Set((req.body?.profit_centers || []).map((v) => String(v).trim()).filter(Boolean))];
+
+  if (!serviceType || !MAPPING_TYPES.includes(serviceType)) {
+    return res.status(400).json({ message: `Select a service. Allowed: ${MAPPING_TYPES.join(', ')}` });
+  }
+  if (!userId) return res.status(400).json({ message: 'Select the Responsible Person.' });
+  if (rawProfitCenters.length === 0) return res.status(400).json({ message: 'Select at least one profit center.' });
+
+  try {
+    const pool = await connectDB();
+    const roleError = await assertUserCanHoldMapping(pool, userId, serviceType);
+    if (roleError) return res.status(400).json({ message: roleError });
+
+    const profitCenters = [];
+    for (const pc of rawProfitCenters) {
+      // eslint-disable-next-line no-await-in-loop
+      const resolved = await resolveMappingProfitCenter(pool, pc);
+      if (!resolved) return res.status(400).json({ message: notInOrgMasterMessage(pc) });
+      if (!profitCenters.includes(resolved)) profitCenters.push(resolved);
+    }
+
+    const sameService = (await pool.request()
+      .input('serviceType', sql.VarChar, serviceType)
+      .query(`
+        SELECT m.mapping_id, m.user_id, m.profit_center_or_location, m.is_active, e.employee_name
+        FROM tbl_hr_admin_service_mapping m
+        INNER JOIN tbl_employees e ON e.id = m.user_id
+        WHERE m.service_type = @serviceType
+      `)).recordset;
+
+    // The sheet row being edited (rows of another service are ignored).
+    const editing = new Set(sameService.filter((r) => mappingIds.includes(r.mapping_id)).map((r) => r.mapping_id));
+
+    const conflicts = sameService
+      .filter((r) => r.is_active && !editing.has(r.mapping_id) && profitCenters.includes(r.profit_center_or_location))
+      .map((r) => ({ service_type: serviceType, profit_center: r.profit_center_or_location, owner: r.employee_name, mapping_id: r.mapping_id }));
+    if (conflicts.length > 0) {
+      return res.status(409).json({
+        message: `${conflicts.length} profit center(s) are already mapped for ${serviceType} in another row — remove them there first, or untick them here. Nothing was saved.`,
+        conflicts
+      });
+    }
+
+    let added = 0;
+    let kept = 0;
+    let removed = 0;
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const run = (query, inputs) => {
+        const r = new sql.Request(transaction);
+        Object.entries(inputs).forEach(([name, [type, value]]) => r.input(name, type, value));
+        return r.query(query);
+      };
+
+      // 1. Free the slots first (filtered unique index on active rows):
+      //    every edited row that is not "this person + a wanted profit center".
+      const keepIds = new Map(); // profit center -> mapping_id kept
+      for (const r of sameService.filter((x) => editing.has(x.mapping_id))) {
+        const wanted = r.user_id === userId && profitCenters.includes(r.profit_center_or_location)
+          && !keepIds.has(r.profit_center_or_location);
+        if (wanted) {
+          keepIds.set(r.profit_center_or_location, r.mapping_id);
+        } else if (r.is_active) {
+          // eslint-disable-next-line no-await-in-loop
+          await run('UPDATE tbl_hr_admin_service_mapping SET is_active = 0 WHERE mapping_id = @id', { id: [sql.Int, r.mapping_id] });
+          removed += 1;
+        }
+      }
+
+      // 2. Every wanted profit center: keep / re-activate / insert.
+      for (const pc of profitCenters) {
+        const reuseId = keepIds.get(pc)
+          || sameService.find((r) => !r.is_active && r.user_id === userId && r.profit_center_or_location === pc)?.mapping_id;
+        if (reuseId) {
+          // eslint-disable-next-line no-await-in-loop
+          await run('UPDATE tbl_hr_admin_service_mapping SET is_active = 1 WHERE mapping_id = @id', { id: [sql.Int, reuseId] });
+          if (keepIds.has(pc)) kept += 1; else added += 1;
+        } else {
+          // eslint-disable-next-line no-await-in-loop
+          await run(`
+            INSERT INTO tbl_hr_admin_service_mapping (user_id, service_type, profit_center_or_location)
+            VALUES (@userId, @serviceType, @pc)
+          `, { userId: [sql.Int, userId], serviceType: [sql.VarChar, serviceType], pc: [sql.NVarChar, pc] });
+          added += 1;
+        }
+      }
+      await transaction.commit();
+    } catch (txError) {
+      await transaction.rollback();
+      throw txError;
+    }
+
+    return res.status(200).json({
+      message: `Mapping saved — ${profitCenters.length} profit center(s) for ${serviceType}${added ? `, ${added} added` : ''}${removed ? `, ${removed} removed` : ''}.`,
+      added,
+      kept,
+      removed
+    });
+  } catch (error) {
+    if (error.number === 2601 || error.number === 2627) {
+      return res.status(409).json({ message: 'One of these profit centers was just mapped for this service by someone else. Reload and try again.' });
+    }
+    console.error('Failed to save mapping row:', error);
+    return res.status(500).json({ message: 'Server error while saving the mapping.' });
+  }
+};
+
+/**
+ * POST /api/admin/hr-admin-mapping/service-group/remove
+ * Body: { mapping_ids: number[] } — deactivates one whole sheet row.
+ */
+const removeServiceGroup = async (req, res) => {
+  const mappingIds = toIdList(req.body?.mapping_ids);
+  if (mappingIds.length === 0) return res.status(400).json({ message: 'Nothing to remove.' });
+
+  try {
+    const pool = await connectDB();
+    const request = pool.request();
+    const params = mappingIds.map((id, i) => {
+      request.input(`id${i}`, sql.Int, id);
+      return `@id${i}`;
+    });
+    const result = await request.query(`
+      UPDATE tbl_hr_admin_service_mapping SET is_active = 0
+      OUTPUT INSERTED.mapping_id
+      WHERE is_active = 1 AND mapping_id IN (${params.join(', ')})
+    `);
+    return res.status(200).json({ message: `Mapping removed (${result.recordset.length} profit center(s)).` });
+  } catch (error) {
+    console.error('Failed to remove mapping row:', error);
+    return res.status(500).json({ message: 'Server error while removing the mapping.' });
+  }
+};
 
 /**
  * PUT /api/admin/hr-admin-mapping/user/:userId/alternate
- * Body: { delegate_user_id, from_date: 'YYYY-MM-DD', to_date: 'YYYY-MM-DD' }
- * Optional alternate for a mapped user: from from_date to to_date (both
- * included) everything mapped to the user goes to the alternate instead
- * (utils/mappingDelegation.js). The alternate must be an active user with
- * the same role (Admin / HR for Admin / HR, Finance for Finance).
+ * Body: { delegate_user_id }
+ * The alternate of a mapped user — no dates. Whenever the user is on leave
+ * (they add it themselves from My Profile, tbl_user_leaves) everything
+ * mapped to them goes to the alternate (utils/mappingDelegation.js). The
+ * alternate must be an active user with the same role (Admin / HR for
+ * Admin / HR, Finance for Finance).
  */
 const saveAlternate = async (req, res) => {
   const userId = Number(req.params.userId);
   const delegateUserId = Number(req.body?.delegate_user_id);
-  const fromDate = String(req.body?.from_date || '');
-  const toDate = String(req.body?.to_date || '');
 
   if (!userId || !delegateUserId) return res.status(400).json({ message: 'Select the alternate user.' });
   if (userId === delegateUserId) return res.status(400).json({ message: 'The alternate must be a different user.' });
-  if (!ISO_DATE.test(fromDate) || !ISO_DATE.test(toDate)) return res.status(400).json({ message: 'From and To dates are required.' });
-  if (fromDate > toDate) return res.status(400).json({ message: 'From date cannot be after To date.' });
 
   try {
     const pool = await connectDB();
@@ -488,11 +710,13 @@ const saveAlternate = async (req, res) => {
       });
     }
 
-    await saveDelegation(pool, { userId, delegateUserId, fromDate, toDate, updatedBy: req.user.userId });
-    return res.status(200).json({ message: `${delegate.employee_name} will handle ${user.employee_name}'s mappings from ${fromDate} to ${toDate}.` });
+    await saveDelegation(pool, { userId, delegateUserId, updatedBy: req.user.userId });
+    return res.status(200).json({
+      message: `${delegate.employee_name} is ${user.employee_name}'s alternate — they handle ${user.employee_name}'s work whenever ${user.employee_name} is on leave.`
+    });
   } catch (error) {
-    if (error.number === 208) {
-      return res.status(500).json({ message: 'Run database/scripts/030_bh_pick_specific_approver_mapping_alternate.sql first.' });
+    if (error.number === 208 || error.number === 515) {
+      return res.status(500).json({ message: 'Run database/scripts/033_leave_based_alternate.sql first.' });
     }
     console.error('Failed to save mapping alternate:', error);
     return res.status(500).json({ message: 'Server error while saving the alternate user.' });
@@ -516,6 +740,9 @@ const deleteAlternate = async (req, res) => {
 
 module.exports = {
   SERVICE_TYPES,
+  listServiceGroups,
+  saveServiceGroup,
+  removeServiceGroup,
   saveAlternate,
   deleteAlternate,
   MAPPING_TYPES,

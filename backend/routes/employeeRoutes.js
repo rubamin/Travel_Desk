@@ -8,6 +8,7 @@ const {
   removeOwnSavedDocument
 } = require('../controllers/employeeProfileController');
 const { getOwnSavedDocumentFile } = require('../controllers/fileController');
+const { getMyLeaves, createMyLeave, endMyLeave } = require('../controllers/leaveController');
 const { authenticate, authorize } = require('../middleware/authMiddleware');
 const { uploadSavedDocument } = require('../middleware/uploadMiddleware');
 const { LOGIN_ROLES } = require('../utils/rbac');
@@ -26,6 +27,10 @@ router.get('/me/documents', listOwnSavedDocuments);
 router.post('/me/documents', uploadSavedDocument, uploadOwnSavedDocument);
 router.delete('/me/documents/:documentType', removeOwnSavedDocument);
 router.get('/me/documents/:documentType/file', getOwnSavedDocumentFile);
+// My Leave (Admin / HR and Finance): while on leave, mapped work goes to the alternate.
+router.get('/me/leaves', getMyLeaves);
+router.post('/me/leaves', createMyLeave);
+router.delete('/me/leaves/:id', endMyLeave);
 router.get('/:id/profile', getEmployeeProfile);
 
 module.exports = router;

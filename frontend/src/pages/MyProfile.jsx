@@ -6,6 +6,11 @@ import { useAuth } from '../context/AuthContext';
 import useFileInput from '../hooks/useFileInput';
 import FileActions from '../components/common/FileActions';
 import { savedDocumentFileUrl } from '../utils/fileAccess';
+import MyLeavePanel from '../components/profile/MyLeavePanel';
+
+// Users who can be mapped on the Admin / HR & Finance Mapping screen —
+// their leave moves their work to their alternate.
+const LEAVE_ROLES = ['HRAdmin', 'Finance'];
 
 const DOCUMENT_ACCEPTED_TYPES = ['.pdf', '.jpg', '.jpeg', '.png'];
 const DOCUMENT_MAX_FILE_SIZE = 4 * 1024 * 1024; // 4MB, matches backend/middleware/uploadMiddleware.js
@@ -286,6 +291,8 @@ const MyProfile = () => {
           </div>
         </div>
       </div>
+
+      {LEAVE_ROLES.includes(role) && <MyLeavePanel />}
     </div>
   );
 };

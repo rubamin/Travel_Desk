@@ -1,72 +1,101 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../services/api';
 import { roleLabel } from '../../utils/rbac';
-import Pagination from '../../components/admin/Pagination';
 import MultiCheckSelect from '../../components/common/MultiCheckSelect';
-import DateInput from '../../components/common/DateInput';
 import { isoDateToDisplay } from '../../utils/dateFormat';
 
-const SERVICE_TYPES = ['Car', 'Train', 'Flight-Domestic', 'Flight-International', 'Hotel'];
 const FINANCE = 'Finance';
 
-// Alternate user (optional): handles everything mapped to the user from
-// alt_from to alt_to, e.g. while they are on leave.
-const emptyAlternate = { alt_user_id: '', alt_from: '', alt_to: '' };
-const emptyForm = { user_id: '', service_types: [], profit_centers: [], ...emptyAlternate };
+// Same order + wording as the Travel Desk contact sheet.
+const SERVICES = [
+  { value: 'Car', label: 'Taxi Booking' },
+  { value: 'Flight-Domestic', label: 'Domestic Flight Booking' },
+  { value: 'Flight-International', label: 'International Flight Booking' },
+  { value: 'Hotel', label: 'Hotel Booking (Domestic & International)' },
+  { value: 'Train', label: 'Train Booking' },
+  { value: FINANCE, label: 'Finance (Expense Claims)' }
+];
+const serviceLabel = (value) => SERVICES.find((s) => s.value === value)?.label || value;
 
-const isoDay = (value) => (value ? String(value).slice(0, 10) : '');
-const alternateOf = (entry) => (entry?.alternate
-  ? { alt_user_id: String(entry.alternate.delegate_user_id), alt_from: isoDay(entry.alternate.from_date), alt_to: isoDay(entry.alternate.to_date) }
-  : emptyAlternate);
+// Alternate user (optional, no dates): whenever the Responsible Person is
+// on leave (they add it from My Profile), everything mapped to them goes
+// to the alternate; the day after the leave it comes back to them.
+const emptyForm = { mapping_ids: [], service_type: '', user_id: '', profit_centers: [], alt_user_id: '' };
+const alternateIdOf = (alternate) => (alternate ? String(alternate.delegate_user_id) : '');
+
+// Alternate cell: whether the person is on leave and who is covering.
+const LeaveBadge = ({ leave, alternate }) => {
+  if (leave?.on_leave_to) {
+    return alternate?.in_force
+      ? <span className="badge bg-warning text-dark">On leave till {isoDateToDisplay(leave.on_leave_to)} — alternate handling</span>
+      : <span className="badge bg-danger">On leave till {isoDateToDisplay(leave.on_leave_to)} — no active alternate!</span>;
+  }
+  if (leave?.next_from) {
+    return <span className="badge bg-info text-dark">Leave {isoDateToDisplay(leave.next_from)} – {isoDateToDisplay(leave.next_to)}</span>;
+  }
+  return null;
+};
+
+const headStyle = { background: '#1f4e79', color: '#fff', verticalAlign: 'middle' };
 
 const HRAdminServiceMapping = () => {
-  const [rows, setRows] = useState([]);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [grouped, setGrouped] = useState([]);
+  const [groups, setGroups] = useState([]);
   const [users, setUsers] = useState([]);
   const [profitCenters, setProfitCenters] = useState([]);
   const [message, setMessage] = useState('');
   const [conflicts, setConflicts] = useState([]);
   const [showForm, setShowForm] = useState(false);
-  // 'add' keeps whatever the user already has; 'edit' makes the user's
-  // mapping exactly what's ticked (backend mode 'replace').
   const [formMode, setFormMode] = useState('add');
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState('');
 
   const [resolveRequestId, setResolveRequestId] = useState('');
   const [resolveResult, setResolveResult] = useState(null);
   const [resolveError, setResolveError] = useState('');
 
-  const loadMappings = useCallback(async () => {
+  const loadGroups = useCallback(async () => {
     try {
-      const [listRes, groupedRes] = await Promise.all([
-        api.get('/admin/hr-admin-mapping', { params: { page, pageSize: 10 } }),
-        api.get('/admin/hr-admin-mapping/grouped')
-      ]);
-      setRows(listRes.data.rows);
-      setTotalPages(listRes.data.totalPages);
-      setGrouped(groupedRes.data.rows);
+      const res = await api.get('/admin/hr-admin-mapping/service-groups');
+      setGroups(res.data.rows || []);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load mappings.');
     }
-  }, [page]);
+  }, []);
 
-  useEffect(() => { loadMappings(); }, [loadMappings]);
+  useEffect(() => { loadGroups(); }, [loadGroups]);
   useEffect(() => {
     api.get('/admin/hr-admin-mapping/assignable-users').then((res) => setUsers(res.data.rows)).catch(() => {});
     api.get('/lookups/profit-centers').then((res) => setProfitCenters(res.data.profitCenters || [])).catch(() => {});
   }, []);
 
+  const isFinance = form.service_type === FINANCE;
+  const neededRole = isFinance ? FINANCE : 'HRAdmin';
+  const roleUsers = users.filter((u) => u.role === neededRole);
   const selectedUser = users.find((u) => String(u.id) === String(form.user_id));
-  const isFinanceUser = selectedUser?.role === FINANCE;
 
-  const serviceOptions = SERVICE_TYPES.map((t) => ({ value: t, label: t }));
+  // The user's alternate is per person (all their mappings), so take it
+  // from any sheet row of that person.
+  const alternateForUser = useCallback(
+    (userId) => groups.find((g) => String(g.user_id) === String(userId) && g.alternate)?.alternate || null,
+    [groups]
+  );
+
+  // Profit centers already taken for this service by OTHER rows — shown in
+  // the picker so the admin sees the owner before saving.
+  const takenBy = useMemo(() => {
+    const map = new Map();
+    const editing = new Set(form.mapping_ids);
+    groups
+      .filter((g) => g.service_type === form.service_type && !g.mapping_ids.some((id) => editing.has(id)))
+      .forEach((g) => g.profit_centers.forEach((pc) => map.set(pc, g.employee_name)));
+    return map;
+  }, [groups, form.service_type, form.mapping_ids]);
+
   const profitCenterOptions = [
     { value: 'ALL', label: 'ALL (any profit center without its own mapping)' },
     ...profitCenters.map((pc) => ({ value: pc, label: pc }))
-  ];
+  ].map((o) => (takenBy.has(o.value) ? { ...o, label: `${o.label} — mapped to ${takenBy.get(o.value)}` } : o));
 
   const openAddForm = () => {
     setFormMode('add');
@@ -75,78 +104,70 @@ const HRAdminServiceMapping = () => {
     setShowForm(true);
   };
 
-  const openEditForUser = (entry) => {
+  const openEditForm = (g) => {
     setFormMode('edit');
     setConflicts([]);
     setForm({
-      user_id: entry.user_id,
-      service_types: entry.role === FINANCE ? [FINANCE] : entry.service_types,
-      profit_centers: entry.profit_centers,
-      ...alternateOf(entry)
+      mapping_ids: g.mapping_ids,
+      service_type: g.service_type,
+      user_id: String(g.user_id),
+      profit_centers: g.profit_centers,
+      alt_user_id: alternateIdOf(g.alternate)
     });
     setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleServiceChange = (e) => {
+    const serviceType = e.target.value;
+    setConflicts([]);
+    setForm((prev) => {
+      const keepUser = users.find((u) => String(u.id) === String(prev.user_id))?.role === (serviceType === FINANCE ? FINANCE : 'HRAdmin');
+      return {
+        ...prev,
+        service_type: serviceType,
+        user_id: keepUser ? prev.user_id : '',
+        alt_user_id: keepUser ? prev.alt_user_id : ''
+      };
+    });
   };
 
   const handleUserChange = (e) => {
     const userId = e.target.value;
-    const user = users.find((u) => String(u.id) === String(userId));
-    const existing = grouped.find((g) => String(g.user_id) === String(userId));
-    setConflicts([]);
-    setForm({
-      user_id: userId,
-      service_types: user?.role === FINANCE ? [FINANCE] : (formMode === 'edit' && existing ? existing.service_types : []),
-      profit_centers: formMode === 'edit' && existing ? existing.profit_centers : [],
-      ...alternateOf(existing)
-    });
+    setForm((prev) => ({ ...prev, user_id: userId, alt_user_id: alternateIdOf(alternateForUser(userId)) }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setMessage('');
     setConflicts([]);
-    const serviceTypes = isFinanceUser ? [FINANCE] : form.service_types;
-    if (!form.user_id) { setMessage('Select a user.'); return; }
-    if (formMode === 'add' && (serviceTypes.length === 0 || form.profit_centers.length === 0)) {
-      setMessage('Select at least one service and one profit center.');
-      return;
-    }
-    if (formMode === 'edit' && (serviceTypes.length === 0 || form.profit_centers.length === 0)
-      && !window.confirm('Nothing is selected — this removes ALL mappings for this user. Continue?')) {
-      return;
-    }
-    const hasAlternate = Boolean(form.alt_user_id || form.alt_from || form.alt_to);
-    if (hasAlternate && (!form.alt_user_id || !form.alt_from || !form.alt_to)) {
-      setMessage('Alternate user: select the user and both From and To dates (or clear all three).');
-      return;
-    }
-    if (hasAlternate && form.alt_from > form.alt_to) {
-      setMessage('Alternate user: From date cannot be after To date.');
-      return;
-    }
-    const combos = serviceTypes.length * form.profit_centers.length;
-    const hadAlternate = Boolean(grouped.find((g) => String(g.user_id) === String(form.user_id))?.alternate);
+    if (!form.service_type) { setMessage('Select a service.'); return; }
+    if (!form.user_id) { setMessage('Select the Responsible Person.'); return; }
+    if (form.profit_centers.length === 0) { setMessage('Select at least one profit center.'); return; }
+    const hasAlternate = Boolean(form.alt_user_id);
+    const previousAlternate = alternateIdOf(alternateForUser(form.user_id));
+
     setSaving(true);
     try {
-      const response = await api.put(`/admin/hr-admin-mapping/user/${form.user_id}`, {
-        service_types: form.profit_centers.length ? serviceTypes : [],
-        profit_centers: serviceTypes.length ? form.profit_centers : [],
-        mode: formMode === 'edit' ? 'replace' : 'add'
+      const response = await api.put('/admin/hr-admin-mapping/service-group', {
+        mapping_ids: form.mapping_ids,
+        service_type: form.service_type,
+        user_id: Number(form.user_id),
+        profit_centers: form.profit_centers
       });
       let alternateNote = '';
-      if (hasAlternate) {
+      if (hasAlternate && form.alt_user_id !== previousAlternate) {
         const alt = await api.put(`/admin/hr-admin-mapping/user/${form.user_id}/alternate`, {
-          delegate_user_id: Number(form.alt_user_id),
-          from_date: form.alt_from,
-          to_date: form.alt_to
+          delegate_user_id: Number(form.alt_user_id)
         });
         alternateNote = ` ${alt.data.message}`;
-      } else if (hadAlternate) {
+      } else if (!hasAlternate && previousAlternate) {
         await api.delete(`/admin/hr-admin-mapping/user/${form.user_id}/alternate`);
         alternateNote = ' Alternate removed.';
       }
-      setMessage(`${response.data.message} (${combos} combination${combos === 1 ? '' : 's'} selected)${alternateNote}`);
+      setMessage(`${response.data.message}${alternateNote}`);
       setShowForm(false);
-      loadMappings();
+      loadGroups();
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to save mapping.');
       setConflicts(err.response?.data?.conflicts || []);
@@ -155,13 +176,17 @@ const HRAdminServiceMapping = () => {
     }
   };
 
-  const handleDeactivate = async (row) => {
-    if (!window.confirm(`Deactivate this mapping (${row.service_type} @ ${row.profit_center_or_location})?`)) return;
+  const handleRemove = async (g) => {
+    const question = `Remove this mapping?\n\n${serviceLabel(g.service_type)} — ${g.profit_centers.join(', ')} — ${g.employee_name}`;
+    if (!window.confirm(question)) return;
+    setMessage('');
     try {
-      await api.delete(`/admin/hr-admin-mapping/${row.mapping_id}`);
-      loadMappings();
+      const res = await api.post('/admin/hr-admin-mapping/service-group/remove', { mapping_ids: g.mapping_ids });
+      setMessage(res.data.message);
+      if (showForm && form.mapping_ids.some((id) => g.mapping_ids.includes(id))) setShowForm(false);
+      loadGroups();
     } catch (err) {
-      setMessage(err.response?.data?.message || 'Failed to deactivate mapping.');
+      setMessage(err.response?.data?.message || 'Failed to remove mapping.');
     }
   };
 
@@ -169,7 +194,6 @@ const HRAdminServiceMapping = () => {
     e.preventDefault();
     setResolveError('');
     setResolveResult(null);
-
     try {
       const response = await api.get(`/admin/hr-admin-mapping/resolve/${resolveRequestId}`);
       setResolveResult(response.data);
@@ -178,15 +202,20 @@ const HRAdminServiceMapping = () => {
     }
   };
 
+  const q = filter.trim().toLowerCase();
+  const visibleGroups = q
+    ? groups.filter((g) => [serviceLabel(g.service_type), g.employee_name, g.official_email, g.alternate?.delegate_name, ...g.profit_centers]
+      .some((v) => String(v || '').toLowerCase().includes(q)))
+    : groups;
+
   return (
     <div className="p-4">
       <div className="d-flex justify-content-between align-items-center mb-3">
         <div>
           <h2 className="fw-bold mb-1">Admin / HR &amp; Finance Mapping</h2>
           <p className="text-muted mb-0">
-            Pick a user, tick one or more services and one or more profit centers — every
-            combination is mapped in one go. Admin / HR users get travel services; Finance users get the
-            profit centers whose expense claims they verify and settle.
+            One row per service: tick the profit centers and pick the Responsible Person. Requests from those profit
+            centers for that service go to them — or to their alternate on the days they have marked as leave in My Profile.
           </p>
         </div>
         <button className="btn btn-primary" onClick={openAddForm} type="button">+ Add Mapping</button>
@@ -195,9 +224,9 @@ const HRAdminServiceMapping = () => {
       {message && <div className="alert alert-info">{message}</div>}
       {conflicts.length > 0 && (
         <div className="alert alert-warning">
-          <div className="fw-semibold mb-1">Already mapped to someone else:</div>
+          <div className="fw-semibold mb-1">Already mapped in another row:</div>
           <ul className="mb-0 small">
-            {conflicts.map((c) => <li key={c.mapping_id}>{c.service_type} @ {c.profit_center} — {c.owner}</li>)}
+            {conflicts.map((c) => <li key={c.mapping_id}>{serviceLabel(c.service_type)} @ {c.profit_center} — {c.owner}</li>)}
           </ul>
         </div>
       )}
@@ -207,44 +236,35 @@ const HRAdminServiceMapping = () => {
           <h6 className="fw-semibold mb-1">{formMode === 'edit' ? 'Edit Mapping' : 'Add Mapping'}</h6>
           <p className="small text-muted mb-3">
             {formMode === 'edit'
-              ? 'The user will have exactly the ticked combinations — anything unticked is deactivated.'
-              : 'The ticked combinations are added on top of whatever this user already has.'}
+              ? 'This row will have exactly the ticked profit centers — anything unticked is removed from it.'
+              : 'Creates one row: this service, these profit centers, this Responsible Person.'}
           </p>
           <div className="row g-3">
             <div className="col-md-4">
-              <label className="form-label">User</label>
-              <select className="form-select" name="user_id" value={form.user_id} onChange={handleUserChange} required disabled={formMode === 'edit'}>
+              <label className="form-label">Service</label>
+              <select className="form-select" value={form.service_type} onChange={handleServiceChange} required disabled={formMode === 'edit'}>
                 <option value="">— Select —</option>
-                <optgroup label="Admin / HR">
-                  {users.filter((u) => u.role === 'HRAdmin').map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
-                </optgroup>
-                <optgroup label="Finance">
-                  {users.filter((u) => u.role === FINANCE).map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
-                </optgroup>
+                {SERVICES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
               </select>
-              {users.length === 0 && (
-                <div className="form-text text-warning">No HRAdmin / Finance users yet — set the role in Employee Master first.</div>
-              )}
-              {selectedUser && <div className="form-text">Role: <strong>{roleLabel(selectedUser.role)}</strong></div>}
-            </div>
-            <div className="col-md-4">
-              <label className="form-label">Services</label>
-              {isFinanceUser ? (
-                <div className="border rounded p-3 bg-light small">
-                  <span className="badge bg-primary me-1">Finance</span>
-                  Expense-claim verification &amp; settlement for the ticked profit centers.
+              {formMode === 'edit' && <div className="form-text">To change the service, remove this row and add a new one.</div>}
+
+              <label className="form-label mt-3">Responsible Person</label>
+              <select className="form-select" value={form.user_id} onChange={handleUserChange} required disabled={!form.service_type}>
+                <option value="">— Select —</option>
+                {roleUsers.map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
+              </select>
+              {form.service_type && roleUsers.length === 0 && (
+                <div className="form-text text-warning">
+                  No active {roleLabel(neededRole)} users — set the role in Employee Master first.
                 </div>
-              ) : (
-                <MultiCheckSelect
-                  idPrefix="svc"
-                  options={serviceOptions}
-                  value={form.service_types}
-                  onChange={(v) => setForm((prev) => ({ ...prev, service_types: v }))}
-                  disabled={!form.user_id}
-                />
               )}
+
+              <label className="form-label mt-3">Email ID</label>
+              <input className="form-control" value={selectedUser?.official_email || ''} readOnly placeholder="Comes from Employee Master" />
+
             </div>
-            <div className="col-md-4">
+
+            <div className="col-md-8">
               <label className="form-label">Profit Centers</label>
               <MultiCheckSelect
                 idPrefix="pc"
@@ -252,26 +272,27 @@ const HRAdminServiceMapping = () => {
                 value={form.profit_centers}
                 onChange={(v) => setForm((prev) => ({ ...prev, profit_centers: v }))}
                 searchable
-                disabled={!form.user_id}
+                height={320}
+                disabled={!form.service_type}
                 emptyText="No profit centers in Org Master yet."
               />
+              {takenBy.size > 0 && (
+                <div className="form-text">
+                  A profit center marked “mapped to …” already belongs to another row for this service — it can’t be in two rows.
+                </div>
+              )}
             </div>
           </div>
-          {form.user_id && (
-            <div className="small text-muted mt-2">
-              {(isFinanceUser ? 1 : form.service_types.length) * form.profit_centers.length} combination(s) will be mapped.
-            </div>
-          )}
 
           {form.user_id && (
             <div className="border rounded p-3 mt-3 bg-light">
               <div className="fw-semibold small mb-1">Alternate user (optional)</div>
               <div className="small text-muted mb-2">
-                E.g. while {selectedUser?.employee_name || 'this user'} is on leave: from the From date to the To date (both
-                included) everything mapped to them goes to the alternate — notifications, booking, approvals.
+                No dates here — {selectedUser?.employee_name || 'this person'} adds their own leave from <strong>My Profile</strong>.
+                On those days everything mapped to them (all services, all rows) goes to the alternate; from the next day it comes back to them.
               </div>
               <div className="row g-2 align-items-end">
-                <div className="col-md-5">
+                <div className="col-md-6">
                   <label className="form-label small mb-1">Alternate user</label>
                   <select
                     className="form-select form-select-sm"
@@ -283,24 +304,6 @@ const HRAdminServiceMapping = () => {
                       .filter((u) => u.role === selectedUser?.role && String(u.id) !== String(form.user_id))
                       .map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
                   </select>
-                </div>
-                <div className="col-md-3">
-                  <label className="form-label small mb-1">From</label>
-                  <DateInput name="alt_from" value={form.alt_from} onChange={(e) => setForm((prev) => ({ ...prev, alt_from: e.target.value }))} />
-                </div>
-                <div className="col-md-3">
-                  <label className="form-label small mb-1">To</label>
-                  <DateInput name="alt_to" value={form.alt_to} min={form.alt_from || undefined} onChange={(e) => setForm((prev) => ({ ...prev, alt_to: e.target.value }))} />
-                </div>
-                <div className="col-md-1">
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-link text-danger"
-                    onClick={() => setForm((prev) => ({ ...prev, ...emptyAlternate }))}
-                    disabled={!form.alt_user_id && !form.alt_from && !form.alt_to}
-                  >
-                    Clear
-                  </button>
                 </div>
               </div>
             </div>
@@ -315,86 +318,63 @@ const HRAdminServiceMapping = () => {
 
       <div className="card border-0 shadow-sm mb-4">
         <div className="card-body">
-          <h6 className="fw-semibold mb-3">By User</h6>
-          <div className="table-responsive">
-            <table className="table table-hover align-middle">
-              <thead>
-                <tr><th>User</th><th>Role</th><th>Services</th><th>Profit Centers</th><th>Alternate</th><th></th></tr>
-              </thead>
-              <tbody>
-                {grouped.map((g) => (
-                  <tr key={g.user_id} className={g.user_active ? '' : 'text-muted'}>
-                    <td>{g.employee_name} ({g.employee_code}){!g.user_active && <span className="badge bg-secondary ms-1">User inactive</span>}</td>
-                    <td>{roleLabel(g.role)}</td>
-                    <td>{g.service_types.map((t) => <span key={t} className="badge bg-light text-dark border me-1">{t}</span>)}</td>
-                    <td>
-                      {g.profit_centers.map((pc) => <span key={pc} className="badge bg-light text-dark border me-1">{pc}</span>)}
-                      {!g.is_full_grid && <div className="small text-warning">Not every service × profit center pair is mapped — see the rows below.</div>}
-                    </td>
-                    <td className="small">
-                      {g.alternate ? (
-                        <>
-                          <div>{g.alternate.delegate_name} ({g.alternate.delegate_code})</div>
-                          <div className="text-muted">{isoDateToDisplay(isoDay(g.alternate.from_date))} – {isoDateToDisplay(isoDay(g.alternate.to_date))}</div>
-                          {g.alternate.in_force ? <span className="badge bg-warning text-dark">Handling now</span>
-                            : g.alternate.upcoming ? <span className="badge bg-info text-dark">Upcoming</span>
-                              : <span className="badge bg-secondary">{g.alternate.delegate_active ? 'Ended' : 'Alternate inactive'}</span>}
-                        </>
-                      ) : <span className="text-muted">—</span>}
-                    </td>
-                    <td className="text-end">
-                      <button className="btn btn-sm btn-outline-primary" onClick={() => openEditForUser(g)} type="button">Edit</button>
-                    </td>
-                  </tr>
-                ))}
-                {grouped.length === 0 && (
-                  <tr><td colSpan={6} className="text-center text-muted py-4">No active mappings yet.</td></tr>
-                )}
-              </tbody>
-            </table>
+          <div className="d-flex justify-content-between align-items-center mb-3">
+            <h6 className="fw-semibold mb-0">Travel Desk Contacts</h6>
+            <input
+              className="form-control form-control-sm"
+              style={{ maxWidth: '280px' }}
+              placeholder="Search service, person, profit center..."
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
           </div>
-        </div>
-      </div>
-
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-body">
-          <h6 className="fw-semibold mb-3">All Mapping Rows</h6>
           <div className="table-responsive">
-            <table className="table table-hover align-middle">
+            <table className="table table-bordered align-middle mb-0">
               <thead>
                 <tr>
-                  <th>User</th>
-                  <th>Service Type</th>
-                  <th>Profit Center</th>
-                  <th>Status</th>
-                  <th></th>
+                  <th style={headStyle}>Service</th>
+                  <th style={headStyle}>Profit Centers</th>
+                  <th style={headStyle}>Responsible Person</th>
+                  <th style={headStyle}>Email ID</th>
+                  <th style={headStyle}>Alternate</th>
+                  <th style={{ ...headStyle, width: 1 }}></th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr key={row.mapping_id} className={row.is_active ? '' : 'text-muted'}>
-                    <td>{row.employee_name} ({row.employee_code})</td>
-                    <td><span className="badge bg-light text-dark border">{row.service_type}</span></td>
-                    <td>{row.profit_center_or_location}</td>
+                {visibleGroups.map((g) => (
+                  <tr key={g.group_key} className={g.user_active ? '' : 'text-muted'}>
+                    <td>{serviceLabel(g.service_type)}</td>
                     <td>
-                      <span className={`badge ${row.is_active ? 'bg-success' : 'bg-secondary'}`}>
-                        {row.is_active ? 'Active' : 'Inactive'}
-                      </span>
+                      {g.profit_centers.map((pc) => (
+                        <span key={pc} className="badge bg-light text-dark border me-1 mb-1">{pc}</span>
+                      ))}
                     </td>
-                    <td className="text-end">
-                      {row.is_active === true || row.is_active === 1 ? (
-                        <button className="btn btn-sm btn-outline-danger" onClick={() => handleDeactivate(row)} type="button">Deactivate</button>
-                      ) : null}
+                    <td>
+                      {g.employee_name}
+                      {!g.user_active && <span className="badge bg-secondary ms-1">User inactive</span>}
+                    </td>
+                    <td>{g.official_email ? <a href={`mailto:${g.official_email}`}>{g.official_email}</a> : '—'}</td>
+                    <td className="small">
+                      {g.alternate ? (
+                        <div>
+                          {g.alternate.delegate_name} ({g.alternate.delegate_code})
+                          {!g.alternate.delegate_active && <span className="badge bg-secondary ms-1">Inactive</span>}
+                        </div>
+                      ) : <span className="text-muted">—</span>}
+                      <LeaveBadge leave={g.leave} alternate={g.alternate} />
+                    </td>
+                    <td className="text-nowrap">
+                      <button className="btn btn-sm btn-outline-primary me-1" onClick={() => openEditForm(g)} type="button">Edit</button>
+                      <button className="btn btn-sm btn-outline-danger" onClick={() => handleRemove(g)} type="button">Remove</button>
                     </td>
                   </tr>
                 ))}
-                {rows.length === 0 && (
-                  <tr><td colSpan={5} className="text-center text-muted py-4">No mappings found.</td></tr>
+                {visibleGroups.length === 0 && (
+                  <tr><td colSpan={6} className="text-center text-muted py-4">{groups.length ? 'No row matches the search.' : 'No active mappings yet.'}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
         </div>
       </div>
 
@@ -402,8 +382,7 @@ const HRAdminServiceMapping = () => {
         <div className="card-body">
           <h6 className="fw-semibold mb-2">Test Routing for a Request</h6>
           <p className="text-muted small mb-3">
-            Enter a Request ID to preview which Admin / HR user(s) resolveHRAdminsForRequest() would
-            route each service slice of that request to.
+            Enter a Request ID to preview which Admin / HR user each service of that request goes to today.
           </p>
           <form className="d-flex gap-2 mb-3" onSubmit={handleResolve}>
             <input
@@ -421,10 +400,11 @@ const HRAdminServiceMapping = () => {
 
           {resolveResult && (
             <div className="table-responsive">
+              <div className="small text-muted mb-2">Profit center of the request: <strong>{resolveResult.profitCenter}</strong></div>
               <table className="table table-sm table-bordered mb-0">
                 <thead className="table-light">
                   <tr>
-                    <th>Service Type</th>
+                    <th>Service</th>
                     <th>Assigned Admin / HR</th>
                     <th>Matched On</th>
                     <th>Note</th>
@@ -433,7 +413,7 @@ const HRAdminServiceMapping = () => {
                 <tbody>
                   {resolveResult.services.map((s) => (
                     <tr key={s.serviceType} className={s.assignedHRAdminUserId ? '' : 'table-warning'}>
-                      <td>{s.serviceType}</td>
+                      <td>{serviceLabel(s.serviceType)}</td>
                       <td>{s.assignedHRAdminName ? `${s.assignedHRAdminName} (${s.assignedHRAdminEmployeeCode})` : '— unassigned —'}</td>
                       <td>{s.matchedOn || '—'}</td>
                       <td>{[s.delegated ? `Alternate for ${s.mappedHRAdminName}.` : '', s.warning || ''].filter(Boolean).join(' ')}</td>

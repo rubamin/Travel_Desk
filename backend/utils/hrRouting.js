@@ -18,7 +18,7 @@ const { getActiveDelegations } = require('./mappingDelegation');
  * a wildcard 'ALL' mapping for the same ServiceType.
  *
  * Alternate user (utils/mappingDelegation.js): while the mapped HR has an
- * alternate in force (e.g. on leave), the alternate is the assigned HR —
+ * alternate and is on leave today (My Profile), the alternate is the assigned HR —
  * `mappedHRAdmin*` still names the mapped one, `delegated` is true.
  *
  * @param {number} requestId
@@ -149,4 +149,4 @@ async function resolveHRAdminsForRequest(requestId) {
   };
 }
 
-module.exports = { resolveHRAdminsForRequest };
+module.exports = { resolveHRAdminsForRequest };

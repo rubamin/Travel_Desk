@@ -9,7 +9,10 @@ const {
   listAssignableUsers,
   saveUserMappings,
   saveAlternate,
-  deleteAlternate
+  deleteAlternate,
+  listServiceGroups,
+  saveServiceGroup,
+  removeServiceGroup
 } = require('../../controllers/masterData/hrAdminMappingController');
 const { authenticate, authorize } = require('../../middleware/authMiddleware');
 const { ROLES } = require('../../utils/rbac');
@@ -22,6 +25,10 @@ router.get('/', listMappings);
 // Multi-service / multi-profit-center per user (declared before '/:id').
 router.get('/grouped', listGroupedMappings);
 router.get('/assignable-users', listAssignableUsers);
+// Contact-sheet view: Service | Profit Centers | Responsible Person | Email | CC.
+router.get('/service-groups', listServiceGroups);
+router.put('/service-group', saveServiceGroup);
+router.post('/service-group/remove', removeServiceGroup);
 router.put('/user/:userId', saveUserMappings);
 // Optional alternate user (e.g. while the mapped user is on leave).
 router.put('/user/:userId/alternate', saveAlternate);
