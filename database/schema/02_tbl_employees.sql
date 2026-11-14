@@ -9,7 +9,7 @@ CREATE TABLE tbl_employees (
     employee_code VARCHAR(50) UNIQUE NOT NULL,
     employee_name VARCHAR(150) NOT NULL,
     official_email VARCHAR(150) UNIQUE NOT NULL,
-    mobile_number VARCHAR(10) NOT NULL,
+    mobile_number VARCHAR(10) NULL, -- optional (034)
     designation VARCHAR(100) NOT NULL,
     grade VARCHAR(50) NOT NULL,
     department VARCHAR(100) NOT NULL,

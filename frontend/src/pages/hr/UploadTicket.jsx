@@ -6,6 +6,7 @@ import TicketList from '../../components/tickets/TicketList';
 import BookingDeviationList from '../../components/requests/BookingDeviationList';
 import HrBookingStepPanel from '../../components/requests/HrBookingStepPanel';
 import { rupees } from '../../utils/currency';
+import useNoAccessRedirect from '../../hooks/useNoAccessRedirect';
 
 const quoteServiceOf = (serviceType) => (String(serviceType || '').startsWith('Flight') ? 'Flight' : serviceType);
 
@@ -210,6 +211,7 @@ const HRUploadTicket = () => {
   const [policy, setPolicy] = useState({});
   const [deviations, setDeviations] = useState([]);
   const [error, setError] = useState('');
+  const redirectIfNoAccess = useNoAccessRedirect();
 
   const load = useCallback(async () => {
     try {
@@ -223,9 +225,10 @@ const HRUploadTicket = () => {
       setPolicy(ticketsRes.data.policy || {});
       setDeviations(ticketsRes.data.deviations || []);
     } catch (err) {
+      if (redirectIfNoAccess(err)) return;
       setError(err.response?.data?.message || 'Failed to load bookings.');
     }
-  }, [id]);
+  }, [id, redirectIfNoAccess]);
 
   useEffect(() => { load(); }, [load]);
 

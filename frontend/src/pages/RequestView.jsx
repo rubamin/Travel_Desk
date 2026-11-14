@@ -13,6 +13,7 @@ import BookingDeviationList from '../components/requests/BookingDeviationList';
 import HrBookingStepPanel from '../components/requests/HrBookingStepPanel';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
+import useNoAccessRedirect from '../hooks/useNoAccessRedirect';
 
 const formatDateTime = (value) => formatAppDateTime(value);
 
@@ -27,6 +28,7 @@ const RequestView = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { role, user } = useAuth();
+  const redirectIfNoAccess = useNoAccessRedirect();
 
   const [data, setData] = useState(null);
   const [tickets, setTickets] = useState([]);
@@ -58,9 +60,10 @@ const RequestView = () => {
         }
       }
     } catch (err) {
+      if (redirectIfNoAccess(err)) return;
       setError(err.response?.data?.message || 'Failed to load this request.');
     }
-  }, [id]);
+  }, [id, redirectIfNoAccess]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -139,8 +142,11 @@ const RequestView = () => {
   // books their part and then approves (HrBookingStepPanel).
   const hrStepOpen = request.status === 'Pending HR' && (!request.current_approval_level || request.current_approval_level === 'HRAdmin');
   const showHrPanel = hrStepOpen && (role === 'HRAdmin' || role === 'MainAdmin');
-  const deviationResolved = approvalLog.some((a) => a.approval_level === 'BusinessHead' && ['Approved', 'Rejected'].includes(a.action));
-  const showBhPanel = request.policy_deviation && !deviationResolved && (role === 'BusinessHead' || role === 'MainAdmin');
+  // Policy deviation: no separate Business Head panel any more — it is
+  // decided inside the dynamic workflow (the Manager panel above shows
+  // for whoever the current step waits on, deviation steps included).
+  const deviationStepOpen = request.status === 'Pending Manager'
+    && approvalLog.some((a) => a.workflow_stage === 'Deviation' && a.action === 'Pending');
 
   const timelineEntries = approvalLog.map((a) => ({
     source: 'approval',
@@ -206,17 +212,19 @@ const RequestView = () => {
         </div>
       )}
 
-      {request.policy_deviation && (
-        <div className="alert alert-warning fw-semibold">
-          Policy Deviation — Business Head approval required
-          {deviationResolved ? ' (resolved)' : ' — pending'}
+      {(request.policy_deviation || deviationStepOpen) && (
+        <div className="alert alert-warning">
+          <span className="fw-semibold">Policy Deviation</span>
+          {' — this trip is outside the traveler\u2019s travel policy. It is approved through the Policy Deviation workflow set for this request type'}
+          {deviationStepOpen && request.current_approval_level
+            ? <> (now with: <strong>{WORKFLOW_ROLE_LABELS[request.current_approval_level] || request.current_approval_level}</strong>).</>
+            : '.'}
         </div>
       )}
 
       {/* Bookings above the policy limit — the traveler and Admin / HR both see these. */}
       <BookingDeviationList deviations={deviations} />
 
-      {showBhPanel && <ApprovalDecisionPanel requestId={id} stage="BH" onDecided={load} budgetCheck={budgetCheck} budgetAmount={request.budget_amount} />}
   {showManagerPanel && <ApprovalDecisionPanel requestId={id} stage="Manager" title={`${WORKFLOW_ROLE_LABELS[request.current_approval_level] || 'Reporting Manager'} Decision`} onDecided={load} budgetCheck={budgetCheck} budgetAmount={request.budget_amount} />}
   {hrStepOpen && (
         <HrBookingStepPanel

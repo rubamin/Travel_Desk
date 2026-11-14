@@ -45,83 +45,25 @@ async function notifyTraveler(pool, travelRequest, message) {
   }
 }
 
-async function isPolicyDeviationUnresolved(pool, requestId) {
-  const result = await pool.request().input('id', sql.Int, requestId).query(`
-    SELECT 1 FROM tbl_travel_requests tr
-    WHERE tr.request_id = @id AND tr.policy_deviation = 1
-      AND NOT EXISTS (
-        SELECT 1 FROM tbl_approval_log al
-        WHERE al.request_id = tr.request_id AND al.approval_level = 'BusinessHead' AND al.action IN ('Approved', 'Rejected')
-      )
-  `);
-  return result.recordset.length > 0;
-}
-
 /**
- * POST /api/requests/:id/bh-decision
+ * POST /api/requests/:id/bh-decision — RETIRED.
+ *
+ * There used to be a fixed ("static") rule: a request that broke the
+ * travel policy at submission (e.g. a grade not eligible for Flight) had
+ * to be approved by the traveler's Business Head FIRST, and the Reporting
+ * Manager / Admin / HR could not act until then.
+ *
+ * Policy deviations now follow ONLY the dynamic workflow set by the Main
+ * Admin (Admin > Approval Workflow, utils/approvalWorkflow.js): the
+ * request type's Approval workflow runs in its configured order, and a
+ * booking above / outside the policy goes through that type's Policy
+ * Deviation workflow (e.g. Reporting Manager -> Business Head). Kept only
+ * so an old browser tab gets a clear answer instead of a 404.
  */
-const bhDecision = async (req, res) => {
-  const { id } = req.params;
-  const { action, comment } = req.body || {};
-
-  if (!['Approved', 'Rejected'].includes(action)) {
-    return res.status(400).json({ message: 'action must be Approved or Rejected.' });
-  }
-  if (action === 'Rejected' && !comment) {
-    return res.status(400).json({ message: 'A comment is required when rejecting.' });
-  }
-
-  try {
-    const pool = await connectDB();
-    const travelRequest = await getTravelRequestRow(pool, id);
-    if (!travelRequest) return res.status(404).json({ message: 'Travel request not found.' });
-
-    if (!travelRequest.policy_deviation) {
-      return res.status(409).json({ message: 'This request has no policy deviation awaiting Business Head approval.' });
-    }
-    if (!(await isPolicyDeviationUnresolved(pool, id))) {
-      return res.status(409).json({ message: 'The policy deviation on this request has already been decided.' });
-    }
-
-    if (req.user.role !== ROLES.MAIN_ADMIN) {
-      if (req.user.role !== ROLES.BUSINESS_HEAD) {
-        return res.status(403).json({ message: 'Only the Business Head or MainAdmin may decide on a policy deviation.' });
-      }
-      const travelerCode = travelRequest.target_employee_code || travelRequest.requester_code;
-      const travelerProfile = await pool.request().input('code', sql.VarChar, travelerCode).query(
-        'SELECT business_head_id FROM tbl_employees WHERE employee_code = @code'
-      );
-      if (travelerProfile.recordset[0]?.business_head_id !== req.user.userId) {
-        return res.status(403).json({ message: 'You are not the Business Head for this traveler.' });
-      }
-    }
-
-    // A separate row (not resolveStageOrInsert): a Business Head step in
-    // the request's Approval workflow is its own decision, made later.
-    await writeApprovalLog(pool, { requestId: id, approvalLevel: 'BusinessHead', approverUserId: req.user.userId, action, comment });
-
-    if (action === 'Rejected') {
-      await cancelPendingSteps(pool, Number(id));
-      await clearHrStep(pool, Number(id), 'reject');
-      await pool.request().input('id', sql.Int, id).query(`
-        UPDATE tbl_travel_requests SET status = 'Rejected', approver_user_id = NULL, current_approval_level = NULL WHERE request_id = @id
-      `);
-    }
-
-    await recordAudit(Number(id), req.user.userId, `PolicyDeviation${action}`, 'policy_deviation=1', action === 'Rejected' ? 'status=Rejected' : 'status unchanged, approval workflow may now continue');
-
-    await notifyTraveler(pool, travelRequest, `The policy deviation on your request #${id} was ${action === 'Approved' ? 'approved by the Business Head — the approval workflow continues' : 'rejected by the Business Head'}.`);
-
-    if (action === 'Approved' && travelRequest.approver_user_id && travelRequest.status === 'Pending Manager') {
-      await notify(travelRequest.approver_user_id, Number(id), `Business Head approved the policy deviation on request #${id} — it's ready for your review.`);
-    }
-
-    return res.status(200).json({ message: `Policy deviation ${action.toLowerCase()}.` });
-  } catch (error) {
-    console.error('Failed to record Business Head deviation decision:', error);
-    return res.status(500).json({ message: 'Server error while recording the decision.' });
-  }
-};
+const bhDecision = async (req, res) => res.status(410).json({
+  message: 'Policy deviations now follow the Approval / Policy Deviation workflow set by the Main Admin. '
+    + 'Open the request again — the approver for the current step can approve it there.'
+});
 
 /**
  * After a step's decision: Approved opens the next workflow step (or
@@ -182,10 +124,6 @@ const managerDecision = async (req, res) => {
 
     if (travelRequest.status !== 'Pending Manager') {
       return res.status(409).json({ message: `This request is not awaiting approval (current: "${statusDisplayLabel(travelRequest.status)}").` });
-    }
-
-    if (travelRequest.policy_deviation && (await isPolicyDeviationUnresolved(pool, id))) {
-      return res.status(409).json({ message: 'Policy Deviation — Business Head approval required before this request can be approved.' });
     }
 
     if (travelRequest.approver_user_id !== req.user.userId && req.user.role !== ROLES.MAIN_ADMIN) {
@@ -274,10 +212,6 @@ const hrDecision = async (req, res) => {
 
     if (!(await assertHRAdminHandlesRequest(req.user, Number(id)))) {
       return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
-    }
-
-    if (travelRequest.policy_deviation && (await isPolicyDeviationUnresolved(pool, id))) {
-      return res.status(409).json({ message: 'Policy Deviation — Business Head approval required before this request can be approved.' });
     }
 
     // ---- Reject / send back: the whole request stops --------------------

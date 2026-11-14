@@ -4,14 +4,17 @@
  * or dashes — strip those instead of letting SQL Server reject the
  * insert with "String or binary data would be truncated".
  *
- * @returns {{ value?: string, error?: string }}
+ * With `{ optional: true }` a blank value is allowed and comes back as
+ * `{ value: null }` (e.g. an employee's mobile number is not mandatory).
+ *
+ * @returns {{ value?: string|null, error?: string }}
  */
-function normalizeMobile(raw, label = 'Mobile number') {
+function normalizeMobile(raw, label = 'Mobile number', { optional = false } = {}) {
   let digits = String(raw ?? '').replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
   if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
 
-  if (!digits) return { error: `${label} is required.` };
+  if (!digits) return optional ? { value: null } : { error: `${label} is required.` };
   if (digits.length !== 10) {
     return { error: `${label} must be exactly 10 digits (you entered ${digits.length}).` };
   }

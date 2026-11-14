@@ -21,7 +21,11 @@ const { clearHrStep, hasBookingInWorkflow, releaseBookedTickets } = require('./h
  * Each step names a ROLE, resolved against the traveler's Employee
  * Master record:
  *   Manager      -> reporting_manager_id (only while that manager is active)
- *   BusinessHead -> business_head_id
+ *                   — exactly the Reporting Manager set in Employee Master,
+ *                   never anyone else
+ *   BusinessHead -> business_head_id, ONLY when that person has the
+ *                   Business Head role (otherwise the step is skipped
+ *                   with a note — it never goes to an ordinary employee)
  * (There is no HOD — see 024 / 026.)
  *   HRAdmin      -> the Admin / HR mapped to the request's service and
  *                   profit center (Admin / HR Mapping screen; their
@@ -168,12 +172,12 @@ const specificUserIds = (...lists) => [...new Set(lists.flat()
   .filter((s) => s.role === 'SpecificUser' && s.userId)
   .map((s) => s.userId))];
 
-/** Employees by id: Map<id, {id, employee_name, employee_code, is_active}>. */
+/** Employees by id: Map<id, {id, employee_name, employee_code, role, is_active}>. */
 async function employeesById(pool, ids) {
   const list = [...new Set((ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
   if (list.length === 0) return new Map();
   const rows = (await pool.request().query(`
-    SELECT id, employee_name, employee_code, is_active FROM tbl_employees WHERE id IN (${list.join(',')})
+    SELECT id, employee_name, employee_code, role, is_active FROM tbl_employees WHERE id IN (${list.join(',')})
   `)).recordset;
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -405,17 +409,15 @@ async function resolveGroupApprovers(pool, travelerIds, { leadTravelerId = null,
 
 /**
  * Business Heads a Group Booking requester can pick when a Business Head
- * travels: active employees with the BusinessHead role or set as anyone's
- * Business Head, except the travelers.
+ * travels: active employees with the Business Head role (only), except
+ * the travelers.
  */
 async function listBusinessHeads(pool, excludeIds = []) {
   const exclude = new Set(excludeIds.map(Number));
   const rows = (await pool.request().query(`
     SELECT e.id, e.employee_code, e.employee_name, e.designation, e.department
     FROM tbl_employees e
-    WHERE e.is_active = 1
-      AND (e.role = 'BusinessHead'
-        OR EXISTS (SELECT 1 FROM tbl_employees r WHERE r.business_head_id = e.id AND r.id <> e.id AND r.is_active = 1))
+    WHERE e.is_active = 1 AND e.role = 'BusinessHead'
     ORDER BY e.employee_name
   `)).recordset;
   return rows.filter((r) => !exclude.has(r.id));
@@ -470,7 +472,17 @@ async function resolveSteps(pool, ctx, tokens) {
       step.approverId = userId;
     } else {
       step.approverId = approverIdForRole(ctx, role);
-      step.approverName = people.get(step.approverId)?.employee_name || null;
+      const person = people.get(step.approverId);
+      step.approverName = person?.employee_name || null;
+      // Business Head step: only a person with the Business Head role.
+      if (role === 'BusinessHead' && person && person.role !== 'BusinessHead') {
+        return {
+          ...step,
+          approverId: null,
+          action: 'Skipped',
+          comment: `Skipped — ${person.employee_name} is set as Business Head in Employee Master but does not have the Business Head role.`
+        };
+      }
       if (!step.approverId) {
         return {
           ...step,

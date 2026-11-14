@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import { isQuotationMandatory } from '../../utils/vendorTypes';
+import useNoAccessRedirect from '../../hooks/useNoAccessRedirect';
 
 const SendForQuotation = () => {
   const { id } = useParams();
@@ -18,6 +19,7 @@ const SendForQuotation = () => {
   const [request, setRequest] = useState(null);
   const [requestLoading, setRequestLoading] = useState(true);
   const [requestError, setRequestError] = useState('');
+  const redirectIfNoAccess = useNoAccessRedirect();
 
   const loadRequest = useCallback(async () => {
     setRequestLoading(true);
@@ -26,11 +28,12 @@ const SendForQuotation = () => {
       const response = await api.get(`/requests/${id}`);
       setRequest(response.data.request);
     } catch (err) {
+      if (redirectIfNoAccess(err)) return;
       setRequestError(err.response?.data?.message || 'Failed to load this request.');
     } finally {
       setRequestLoading(false);
     }
-  }, [id]);
+  }, [id, redirectIfNoAccess]);
 
   const loadVendors = useCallback(async () => {
     try {

@@ -11,6 +11,7 @@ import ApprovalRoutePanel from '../components/booking/ApprovalRoutePanel';
 import GroupMembersForm, { GroupTravelerDetails, groupTravelerDetailsError, emptyMember, isMemberComplete } from '../components/booking/GroupMembersForm';
 import ProfitCenterSelect from '../components/common/ProfitCenterSelect';
 import { formatDate, formatTime } from '../utils/dateFormat';
+import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { daysBetween, deriveTripDates } from '../utils/tripDates';
 import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
 
@@ -574,13 +575,14 @@ const BookTravel = () => {
     return (
       <div className="p-4">
         {result.policyDeviation && (
-          <div className="alert alert-warning fw-semibold">
-            Policy Deviation — Business Head approval required
+          <div className="alert alert-warning">
+            <span className="fw-semibold">Policy Deviation</span> — this trip is outside your travel policy.
+            It is approved through the Policy Deviation workflow set for this request type.
           </div>
         )}
         <div className="alert alert-success">
           {result.message} Request ID: #{result.requestId}.
-          {result.approver && <div>Routed to {result.approver.name} ({result.approver.level}) for approval.</div>}
+          {result.approver && <div>Routed to {result.approver.name} ({WORKFLOW_ROLE_LABELS[result.approver.level] || result.approver.level}) for approval.</div>}
         </div>
         <button className="btn btn-primary" onClick={() => navigate(`/requests/${result.requestId}`)} type="button">
           View Request
@@ -644,7 +646,7 @@ const BookTravel = () => {
                   <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={selfProfile.designation} disabled /></div>
                   <div className="col-md-4"><label className="form-label">Business Head</label><input className="form-control" value={selfProfile.business_head_name || '—'} disabled /></div>
                   <div className="col-md-4"><label className="form-label">Email</label><input className="form-control" value={selfProfile.official_email} disabled /></div>
-                  <div className="col-md-4"><label className="form-label">Mobile</label><input className="form-control" value={selfProfile.mobile_number} disabled /></div>
+                  <div className="col-md-4"><label className="form-label">Mobile</label><input className="form-control" value={selfProfile.mobile_number || '—'} disabled /></div>
                   <div className="col-md-4"><label className="form-label">Manager</label><input className="form-control" value={selfProfile.reporting_manager_name || '—'} disabled /></div>
                   <div className="col-md-4">
                     <label className="form-label">Profit Center <span className="text-danger">*</span></label>
@@ -1003,7 +1005,7 @@ const BookTravel = () => {
           <div className="row g-3">
             <div className="col-12">
               <div className="alert alert-info mb-0">
-                International flights require valid passport &amp; visa details before this request can be submitted. This also routes the request to Business Head for mandatory visibility.
+                International flights require valid passport &amp; visa details before this request can be submitted.
               </div>
             </div>
 

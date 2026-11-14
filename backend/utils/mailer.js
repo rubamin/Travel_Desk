@@ -40,13 +40,26 @@ function logEmail({ to, subject, html, text }, reason) {
   return { delivered: false, simulated: true };
 }
 
+// Office 365 / Exchange Online (smtp.office365.com:587) and any other
+// STARTTLS server: connect in plain text on 587, then upgrade with
+// STARTTLS (secure:false + requireTLS:true). Port 465 servers use
+// implicit TLS instead (SMTP_SECURE=true).
 function getTransport() {
   if (!nodemailer || !isSmtpConfigured()) return null;
 
+  const port = Number(process.env.SMTP_PORT || 587);
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
+    port,
+    secure,
+    // STARTTLS is mandatory (never fall back to an unencrypted session).
+    requireTLS: !secure,
+    tls: {
+      servername: process.env.SMTP_HOST,
+      minVersion: 'TLSv1.2'
+    },
     connectionTimeout: SMTP_TIMEOUTS_MS.connection,
     greetingTimeout: SMTP_TIMEOUTS_MS.greeting,
     socketTimeout: SMTP_TIMEOUTS_MS.socket,
@@ -55,6 +68,21 @@ function getTransport() {
       pass: process.env.SMTP_PASS
     }
   });
+}
+
+/**
+ * The "From" address. Office 365 only lets a mailbox send as itself
+ * (otherwise: "554 5.2.252 SendAsDenied"), so it defaults to SMTP_USER.
+ * SMTP_FROM may be set only to an address that mailbox has "Send As"
+ * rights on. SMTP_FROM_NAME is the display name ("Travel Desk").
+ */
+function getFromAddress() {
+  let from = String(process.env.SMTP_FROM || '').trim();
+  // The old placeholder (no-reply@traveldesk.local) is not a real mailbox.
+  if (/\.local$/i.test(from)) from = '';
+  const address = from || String(process.env.SMTP_USER || '').trim() || 'no-reply@traveldesk.local';
+  const name = String(process.env.SMTP_FROM_NAME || '').trim();
+  return name ? { name, address } : address;
 }
 
 // ---- UAT redirect -------------------------------------------------
@@ -114,7 +142,7 @@ async function sendMail(message) {
   }
 
   await transport.sendMail({
-    from: process.env.SMTP_FROM || 'no-reply@traveldesk.local',
+    from: getFromAddress(),
     to,
     subject,
     html,

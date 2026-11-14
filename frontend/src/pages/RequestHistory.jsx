@@ -2,20 +2,25 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../services/api';
 import Timeline from '../components/requests/Timeline';
+import useNoAccessRedirect from '../hooks/useNoAccessRedirect';
 
 const RequestHistory = () => {
   const { id } = useParams();
   const [timeline, setTimeline] = useState(null);
   const [error, setError] = useState('');
+  const redirectIfNoAccess = useNoAccessRedirect();
 
   useEffect(() => {
     let isMounted = true;
     api
       .get(`/requests/${id}/history`)
       .then((response) => { if (isMounted) setTimeline(response.data.timeline); })
-      .catch((err) => { if (isMounted) setError(err.response?.data?.message || 'Failed to load history.'); });
+      .catch((err) => {
+        if (!isMounted || redirectIfNoAccess(err)) return;
+        setError(err.response?.data?.message || 'Failed to load history.');
+      });
     return () => { isMounted = false; };
-  }, [id]);
+  }, [id, redirectIfNoAccess]);
 
   return (
     <div className="p-4">

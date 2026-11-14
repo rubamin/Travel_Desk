@@ -337,6 +337,10 @@ const App = () => {
                 </ProtectedRoute>
               }
             />
+
+            {/* Any other address (unknown page / no access) -> Dashboard
+                (Login first when signed out — ProtectedRoute on "/"). */}
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </SocketProvider>
       </AuthProvider>

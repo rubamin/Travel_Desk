@@ -20,7 +20,7 @@ const REQUIRED_FIELDS = [
   'employee_code',
   'employee_name',
   'official_email',
-  'mobile_number',
+  // mobile_number is optional (blank -> NULL); when given it must be 10 digits.
   'designation',
   'grade',
   'department',
@@ -93,19 +93,35 @@ const listEmployees = async (req, res) => {
  * GET /api/admin/employees/dropdown
  * Lightweight list for Reporting Manager / Business Head <select> options.
  * Optional ?role=BusinessHead filters to a specific role.
+ * Optional ?scope=managers returns only the people who can be picked as a
+ * Reporting Manager: anyone already set as an active employee's Reporting
+ * Manager, plus Business Heads and Main Admins — not every employee.
+ * ?include=<id> always adds that one person (the value already saved on
+ * the employee being edited), so an existing choice never disappears.
  */
 const getEmployeeDropdown = async (req, res) => {
   try {
-    const pool = await connectDB();    const { role } = req.query;
+    const pool = await connectDB();
+    const { role } = req.query;
+    const managersOnly = String(req.query.scope || '').toLowerCase() === 'managers';
+    const includeId = Number(req.query.include) || null;
 
     const request = pool.request();
     request.input('role', sql.NVarChar, role || null);
+    request.input('includeId', sql.Int, includeId);
+
+    const managerFilter = managersOnly
+      ? `AND (e.role IN ('BusinessHead', 'MainAdmin')
+           OR EXISTS (SELECT 1 FROM tbl_employees r
+                      WHERE r.reporting_manager_id = e.id AND r.id <> e.id AND r.is_active = 1))`
+      : '';
 
     const result = await request.query(`
-      SELECT id, employee_code, employee_name, role
-      FROM tbl_employees
-      WHERE is_active = 1 AND (@role IS NULL OR role = @role)
-      ORDER BY employee_name
+      SELECT e.id, e.employee_code, e.employee_name, e.role
+      FROM tbl_employees e
+      WHERE (e.is_active = 1 AND (@role IS NULL OR e.role = @role) ${managerFilter})
+         OR e.id = @includeId
+      ORDER BY e.employee_name
     `);
 
     return res.status(200).json({ rows: result.recordset });
@@ -115,6 +131,10 @@ const getEmployeeDropdown = async (req, res) => {
   }
 };
 
+/**
+ * Checks the form fields. Also normalizes body.mobile_number in place
+ * (optional: blank -> null, else exactly 10 digits).
+ */
 function validateEmployeePayload(body) {
   const missing = REQUIRED_FIELDS.filter((field) => !body[field]);
   if (missing.length > 0) {
@@ -122,6 +142,31 @@ function validateEmployeePayload(body) {
   }
   if (body.role && !LOGIN_ROLES.includes(body.role)) {
     return `Invalid role. Allowed: ${LOGIN_ROLES.join(', ')}`;
+  }
+  const mobile = normalizeMobile(body.mobile_number, 'Mobile Number', { optional: true });
+  if (mobile.error) return mobile.error;
+  body.mobile_number = mobile.value;
+  return null;
+}
+
+/**
+ * The Business Head field may only hold an active employee whose role is
+ * Business Head (the Business Head step of every approval / policy
+ * deviation workflow goes to this person). Returns an error message or null.
+ */
+async function validateBusinessHead(businessHeadId, selfId = null) {
+  if (!businessHeadId) return null;
+  if (selfId && Number(businessHeadId) === Number(selfId)) {
+    return 'An employee cannot be their own Business Head.';
+  }
+  const pool = await connectDB();
+  const row = (await pool.request().input('id', sql.Int, Number(businessHeadId)).query(
+    'SELECT employee_name, role, is_active FROM tbl_employees WHERE id = @id'
+  )).recordset[0];
+  if (!row) return 'The selected Business Head does not exist.';
+  if (!row.is_active) return `${row.employee_name} is inactive and cannot be a Business Head.`;
+  if (row.role !== 'BusinessHead') {
+    return `${row.employee_name} does not have the Business Head role — only Business Heads can be set as Business Head.`;
   }
   return null;
 }
@@ -143,6 +188,9 @@ const createEmployee = async (req, res) => {
 
   const dob = parseDateOfBirth(req.body.date_of_birth);
   if (dob.error) return res.status(400).json({ message: dob.error });
+
+  const bhError = await validateBusinessHead(req.body.business_head_id);
+  if (bhError) return res.status(400).json({ message: bhError });
 
   const {
     employee_code, employee_name, official_email, mobile_number, designation,
@@ -272,6 +320,12 @@ const updateEmployee = async (req, res) => {
 
   const dob = parseDateOfBirth(req.body.date_of_birth);
   if (dob.error) return res.status(400).json({ message: dob.error });
+
+  const bhError = await validateBusinessHead(req.body.business_head_id, id);
+  if (bhError) return res.status(400).json({ message: bhError });
+  if (req.body.reporting_manager_id && Number(req.body.reporting_manager_id) === Number(id)) {
+    return res.status(400).json({ message: 'An employee cannot be their own Reporting Manager.' });
+  }
 
   const {
     employee_code, employee_name, official_email, mobile_number, designation,
@@ -456,7 +510,7 @@ const bulkUploadEmployees = async (req, res) => {
     if (!employeeCode) missing.push('Employee Code');
     if (!employeeName) missing.push('Employee Name');
     if (!officialEmail) missing.push('Official Email');
-    if (!mobileRaw) missing.push('Mobile Number');
+    // Mobile Number is optional.
     if (!designation) missing.push('Designation');
     if (!grade) missing.push('Grade');
     if (!department) missing.push('Department');
@@ -469,7 +523,7 @@ const bulkUploadEmployees = async (req, res) => {
       return;
     }
 
-    const mobile = normalizeMobile(mobileRaw, 'Mobile Number');
+    const mobile = normalizeMobile(mobileRaw, 'Mobile Number', { optional: true });
     if (mobile.error) {
       report.push({ row: rowNumber, code: employeeCode, employeeCode, status: 'error', message: mobile.error });
       return;
@@ -571,7 +625,7 @@ const bulkUploadEmployees = async (req, res) => {
         await request.query(`
           UPDATE tbl_employees
           SET employee_name = @employee_name, official_email = @official_email,
-              mobile_number = @mobile_number, designation = @designation, grade = @grade,
+              mobile_number = COALESCE(@mobile_number, mobile_number), designation = @designation, grade = @grade,
               department = @department, profit_center = @profit_center, company_code = @company_code,
               plant_location = @plant_location, role = @role,
               date_of_birth = COALESCE(@date_of_birth, date_of_birth)
@@ -607,7 +661,7 @@ const bulkUploadEmployees = async (req, res) => {
     // New rows are inactive, so "this file's rows" are added to the active ones.
     const fileCodes = new Set(validRows.map((r) => String(r.employeeCode)));
     const directory = (await new sql.Request(transaction).query(
-      'SELECT id, employee_code, employee_name, is_active FROM tbl_employees'
+      'SELECT id, employee_code, employee_name, role, is_active FROM tbl_employees'
     )).recordset.filter((e) => e.is_active || fileCodes.has(String(e.employee_code)));
     const resolveManager = (ref, label, selfCode) => {
       const result = resolveEmployeeRef(directory, ref);
@@ -617,10 +671,20 @@ const bulkUploadEmployees = async (req, res) => {
       if (result.warning) return { id: null, warning: `${label} ${result.warning} — left blank.` };
       return { id: result.id || null };
     };
+    // Business Head: only someone with the Business Head role.
+    const resolveBusinessHead = (ref, selfCode) => {
+      const result = resolveManager(ref, 'Business Head', selfCode);
+      if (!result.id) return result;
+      const person = directory.find((e) => e.id === result.id);
+      if (person && person.role !== 'BusinessHead') {
+        return { id: null, warning: `Business Head "${ref}" (${person.employee_name}) does not have the Business Head role — left blank.` };
+      }
+      return result;
+    };
 
     for (const row of validRows) {
       const rm = resolveManager(row.reportingManagerRef, 'Reporting Manager', row.employeeCode);
-      const bh = resolveManager(row.businessHeadRef, 'Business Head', row.employeeCode);
+      const bh = resolveBusinessHead(row.businessHeadRef, row.employeeCode);
       const request = new sql.Request(transaction);
       request.input('employee_code', sql.VarChar, row.employeeCode);
       request.input('reporting_manager_id', sql.Int, rm.id);

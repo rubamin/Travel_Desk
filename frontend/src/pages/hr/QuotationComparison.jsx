@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/dateFormat';
 import QuoteRequestDetails, { quoteNumberLabel } from '../../components/quotations/QuoteRequestDetails';
 import { rupees } from '../../utils/currency';
+import useNoAccessRedirect from '../../hooks/useNoAccessRedirect';
 
 const STATUS_BADGE = {
   Sent: 'bg-secondary',
@@ -24,6 +25,7 @@ const emptyManualForm = {
 const QuotationComparison = () => {
   const { id } = useParams();
   const { role } = useAuth();
+  const redirectIfNoAccess = useNoAccessRedirect();
   // The approving Reporting Manager gets read-only access (BRD §7 vs §9 — they may VIEW quotation
   // status on requests they approved, but never send/finalize/enter
   // one). HRAdmin/MainAdmin keep the full workflow.
@@ -54,9 +56,10 @@ const QuotationComparison = () => {
       setCanBhDecide(Boolean(quotesRes.data.canBhDecide));
       setVendors(vendorsRes ? vendorsRes.data.rows : []);
     } catch (err) {
+      if (redirectIfNoAccess(err)) return;
       setError(err.response?.data?.message || 'Failed to load quotations.');
     }
-  }, [id, canManage]);
+  }, [id, canManage, redirectIfNoAccess]);
 
   useEffect(() => { load(); }, [load]);
 

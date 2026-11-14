@@ -62,7 +62,6 @@ const ApprovalInbox = () => {
       return request.current_approval_level === 'SpecificUser' ? 'Specific Approver Review' : 'Manager Review';
     }
     if (role === 'HRAdmin' && request.status === 'Pending HR') return 'Admin / HR Review';
-    if (role === 'BusinessHead' && request.policy_deviation) return 'Policy Deviation Review';
     if (role === 'MainAdmin') return 'Review';
     return 'View';
   };

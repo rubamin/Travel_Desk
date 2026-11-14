@@ -60,7 +60,7 @@ const WorkflowRoute = ({
   const stepNote = (step) => {
     if (step.role === 'HRAdmin') return '';
     if (step.role === 'SpecificUser' && (step.skipped || step.duplicate)) return ` — ${step.note || 'will be skipped'}`;
-    if (step.skipped) return ' — not set in Employee Master, will be skipped';
+    if (step.skipped) return step.note ? ` — ${step.note.replace(/^Skipped — /, '')} (will be skipped)` : ' — not set in Employee Master, will be skipped';
     if (step.duplicate) return ' — same person as the earlier step, approves once';
     return '';
   };
@@ -112,6 +112,21 @@ const WorkflowRoute = ({
               </li>
             ))}
           </ol>
+          {Array.isArray(preview.deviation) && preview.deviation.length > 0 && (
+            <>
+              <div className="fw-semibold small mt-2">If the booking is above / outside the travel policy (Policy Deviation)</div>
+              <ol className="small text-muted mb-0 ps-3">
+                {preview.deviation.filter((step) => step.role !== 'HRAdmin').map((step, index) => (
+                  // eslint-disable-next-line react/no-array-index-key
+                  <li key={`dev-${step.role}-${index}`} className={step.skipped || step.duplicate ? 'text-decoration-line-through' : ''}>
+                    {step.label}
+                    {step.approverName ? <>: <strong>{step.approverName}</strong></> : null}
+                    {stepNote(step)}
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
         </div>
       </div>
     </div>

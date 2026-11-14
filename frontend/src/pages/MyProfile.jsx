@@ -196,7 +196,7 @@ const MyProfile = () => {
                 <div className="col-md-6"><label className="form-label">Employee Code</label><input className="form-control" value={profile.employee_code} disabled /></div>
                 <div className="col-md-6"><label className="form-label">Name</label><input className="form-control" value={profile.employee_name} disabled /></div>
                 <div className="col-md-6"><label className="form-label">Email</label><input className="form-control" value={profile.official_email} disabled /></div>
-                <div className="col-md-6"><label className="form-label">Mobile</label><input className="form-control" value={profile.mobile_number} disabled /></div>
+                <div className="col-md-6"><label className="form-label">Mobile</label><input className="form-control" value={profile.mobile_number || '—'} disabled /></div>
                 <div className="col-md-6"><label className="form-label">Designation</label><input className="form-control" value={profile.designation} disabled /></div>
                 <div className="col-md-6"><label className="form-label">Grade</label><input className="form-control" value={profile.grade} disabled /></div>
                 {/* Only the age — the Date of Birth is kept by Main Admin and never shown here. */}

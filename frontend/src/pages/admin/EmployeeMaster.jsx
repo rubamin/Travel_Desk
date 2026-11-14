@@ -40,6 +40,13 @@ const EmployeeMaster = () => {
   const [activating, setActivating] = useState(false);
   const [activationResults, setActivationResults] = useState([]);
   const [dropdown, setDropdown] = useState([]);
+  // Reporting Manager options: only people who are managers (already
+  // someone's Reporting Manager, Business Heads, Main Admins) — not every
+  // employee. "Show all employees" is there for naming a NEW manager.
+  const [managerOptions, setManagerOptions] = useState([]);
+  const [showAllManagers, setShowAllManagers] = useState(false);
+  // Business Head options: only employees with the Business Head role.
+  const [businessHeadOptions, setBusinessHeadOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -68,8 +75,24 @@ const EmployeeMaster = () => {
     }
   }, []);
 
+  // `current` keeps the values already saved on the employee being edited
+  // in their lists, even if that person would not qualify today.
+  const loadApproverOptions = useCallback(async (current = {}) => {
+    try {
+      const [managersRes, headsRes] = await Promise.all([
+        api.get('/admin/employees/dropdown', { params: { scope: 'managers', include: current.reporting_manager_id || undefined } }),
+        api.get('/admin/employees/dropdown', { params: { role: 'BusinessHead', include: current.business_head_id || undefined } })
+      ]);
+      setManagerOptions(managersRes.data.rows || []);
+      setBusinessHeadOptions(headsRes.data.rows || []);
+    } catch (err) {
+      // non-fatal — form dropdowns just show empty
+    }
+  }, []);
+
   useEffect(() => { loadEmployees(); }, [loadEmployees]);
   useEffect(() => { loadDropdown(); }, [loadDropdown]);
+  useEffect(() => { loadApproverOptions(); }, [loadApproverOptions]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -79,6 +102,8 @@ const EmployeeMaster = () => {
   const openAddForm = () => {
     setEditingId(null);
     setForm(emptyForm);
+    setShowAllManagers(false);
+    loadApproverOptions();
     setShowForm(true);
   };
 
@@ -88,7 +113,7 @@ const EmployeeMaster = () => {
       employee_code: row.employee_code,
       employee_name: row.employee_name,
       official_email: row.official_email,
-      mobile_number: row.mobile_number,
+      mobile_number: row.mobile_number || '',
       designation: row.designation,
       grade: row.grade,
       department: row.department,
@@ -100,6 +125,8 @@ const EmployeeMaster = () => {
       role: row.role,
       date_of_birth: row.date_of_birth || ''
     });
+    setShowAllManagers(false);
+    loadApproverOptions({ reporting_manager_id: row.reporting_manager_id, business_head_id: row.business_head_id });
     setShowForm(true);
   };
 
@@ -125,6 +152,7 @@ const EmployeeMaster = () => {
       setShowForm(false);
       loadEmployees();
       loadDropdown();
+      loadApproverOptions();
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to save employee.');
     }
@@ -243,8 +271,15 @@ const EmployeeMaster = () => {
               <input type="email" className="form-control" name="official_email" value={form.official_email} onChange={handleChange} required />
             </div>
             <div className="col-md-4">
-              <label className="form-label">Mobile Number</label>
-              <input className="form-control" name="mobile_number" value={form.mobile_number} onChange={handleChange} required />
+              <label className="form-label">Mobile Number <span className="text-muted small">(optional)</span></label>
+              <input
+                className="form-control"
+                name="mobile_number"
+                value={form.mobile_number}
+                onChange={handleChange}
+                inputMode="numeric"
+                placeholder="10 digits"
+              />
             </div>
             <div className="col-md-4">
               <label className="form-label">Date of Birth</label>
@@ -280,16 +315,35 @@ const EmployeeMaster = () => {
               <label className="form-label">Reporting Manager</label>
               <select className="form-select" name="reporting_manager_id" value={form.reporting_manager_id} onChange={handleChange}>
                 <option value="">— None —</option>
-                {dropdown.map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
+                {(showAllManagers ? dropdown : managerOptions)
+                  .filter((e) => e.id !== editingId)
+                  .map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
               </select>
+              <div className="form-check form-check-inline mt-1">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  id="show-all-managers"
+                  checked={showAllManagers}
+                  onChange={(e) => setShowAllManagers(e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="show-all-managers">Show all employees (to set a new manager)</label>
+              </div>
               <div className="form-text">Approves this employee's travel requests and expense claims (Business Head if left blank).</div>
             </div>
             <div className="col-md-4">
               <label className="form-label">Business Head</label>
               <select className="form-select" name="business_head_id" value={form.business_head_id} onChange={handleChange}>
                 <option value="">— None —</option>
-                {dropdown.map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
+                {businessHeadOptions
+                  .filter((e) => e.id !== editingId)
+                  .map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.employee_name} ({e.employee_code}){e.role !== 'BusinessHead' ? ' — not a Business Head' : ''}
+                    </option>
+                  ))}
               </select>
+              <div className="form-text">Only employees with the Business Head role are listed.</div>
             </div>
 
             <div className="col-md-4">

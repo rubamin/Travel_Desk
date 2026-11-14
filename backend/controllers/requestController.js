@@ -5,7 +5,6 @@ const { writeAuditLog } = require('../utils/auditLog');
 const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 const { getEmployeeProfileById, resolveApproverForEmployee } = require('../utils/employeeProfile');
 const { validatePolicy } = require('../utils/policyValidation');
-const { notify } = require('../utils/notificationService');
 const { validateAttachmentFiles, writeAttachmentFilesToDisk, insertAttachmentRows } = require('../utils/attachments');
 const { getSavedDocumentForAttach } = require('../utils/savedDocuments');
 const { findProfitCenter, notInOrgMasterMessage } = require('../utils/orgLookup');
@@ -121,23 +120,12 @@ const MANAGER_REJECTED_EXISTS = `
   )
 `;
 
-const BUSINESS_HEAD_ESCALATED_EXISTS = `
-  EXISTS (
-    SELECT 1 FROM tbl_approval_log al
-    WHERE al.request_id = tr.request_id AND al.approval_level = 'BusinessHead' AND al.action = 'Escalated'
-  )
-`;
-
-// A policy deviation is "pending for BusinessHead" until they've
-// logged an Approved/Rejected decision on it — see
-// approvalController.js: bhDecision / isPolicyDeviationUnresolved
-// (same rule, expressed in SQL for the dashboard/list queries).
-const BUSINESS_HEAD_DEVIATION_PENDING = `
-  (tr.policy_deviation = 1 AND NOT EXISTS (
-    SELECT 1 FROM tbl_approval_log al
-    WHERE al.request_id = tr.request_id AND al.approval_level = 'BusinessHead' AND al.action IN ('Approved', 'Rejected')
-  ))
-`;
+// No fixed ("static") Business Head rules: a Business Head sees a
+// request only when they are on it — the traveler's / requester's own
+// Business Head, or named on one of its Approval / Policy Deviation
+// workflow steps (WORKFLOW_PARTICIPANT_EXISTS). They used to see EVERY
+// international flight, every escalation and every policy deviation of
+// every employee, whoever's Business Head they were.
 
 // Who the Manager-stage request is waiting on. approver_user_id is
 // snapshotted at submission (the traveler's Reporting Manager — or
@@ -193,8 +181,8 @@ function buildWhereClause({ role, scope }) {
         // (the step stays open until every service's HR has).
         return `((tr.status = 'Pending HR' AND ${HR_ADMIN_MATCH_EXISTS} AND ${HR_PART_NOT_APPROVED}) OR ${MANAGER_PENDING})`;
       case 'BusinessHead':
-        return `(((tr.flight_scope = 'International' OR ${BUSINESS_HEAD_ESCALATED_EXISTS} OR ${BUSINESS_HEAD_DEVIATION_PENDING}) AND tr.status NOT IN ('Rejected', 'Closed', 'Settled', 'Draft'))
-          OR ${MANAGER_PENDING})`;
+        // Only what is waiting on THEM (their workflow step), like everyone else.
+        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me))`;
       case 'MainAdmin':
         return "tr.status NOT IN ('Rejected', 'Closed', 'Settled', 'Draft')";
       default: // Employee / Finance: requests waiting on THEM — as approver, or their own sent back
@@ -213,7 +201,7 @@ function buildWhereClause({ role, scope }) {
       // requests (as requester/target) are unaffected by that rule.
       return `((${HR_ADMIN_MATCH_EXISTS} AND ${HR_VISIBLE_STATUS} AND NOT ${MANAGER_REJECTED_EXISTS}) OR tr.requester_code = @me OR tr.target_employee_code = @me OR tr.approver_user_id = @userId OR req.reporting_manager_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
     case 'BusinessHead':
-      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.business_head_id = @userId OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR tr.flight_scope = 'International' OR ${BUSINESS_HEAD_ESCALATED_EXISTS} OR ${BUSINESS_HEAD_DEVIATION_PENDING} OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
+      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.business_head_id = @userId OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
     default:
       // Employee / Finance: own trips + trips of the people who report to them.
       return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
@@ -1230,10 +1218,11 @@ const createTravelRequest = async (req, res) => {
     }
 
     // Policy check: skipped for Visitor bookings (no employee grade to
-    // check against). A deviation forces a mandatory BusinessHead
-    // approval step ahead of the normal Reporting Manager step — see
-    // approvalController.js: managerDecision refuses to act on a
-    // policy_deviation request until that's logged.
+    // check against). policy_deviation only FLAGS the request (badge /
+    // warning for the approvers). It does not change who approves: the
+    // request follows its type's dynamic Approval workflow, and the
+    // booking above / outside policy goes through the Policy Deviation
+    // workflow set by the Main Admin (utils/approvalWorkflow.js).
     let policyDeviation = false;
     if (payload.booking_for !== 'Visitor') {
       const travelerProfile = await getEmployeeProfileById(pool, approverEmployeeId);
@@ -1421,19 +1410,9 @@ const createTravelRequest = async (req, res) => {
         `);
       }
 
-      // Only an actual submission (isDraft === false) notifies anyone. The
-      // first approval workflow step's approver is notified after commit
-      // (startApprovalWorkflow, below). A policy deviation also needs the
-      // Business Head first — see approvalController.js: bhDecision.
-      const groupNote = groupMembers.length ? ` (group booking, ${groupMembers.length + 1} travelers)` : '';
-      const notifyMessage = `New travel request #${requestId}${groupNote} from ${requester_code} has a policy deviation and needs your approval before it can be approved.`;
-
-      if (!isDraft && policyDeviation) {
-        const travelerProfile = await getEmployeeProfileById(pool, approverEmployeeId);
-        if (travelerProfile?.business_head_id) {
-          await notify(travelerProfile.business_head_id, requestId, notifyMessage, ['InApp'], transaction);
-        }
-      }
+      // Only an actual submission (isDraft === false) notifies anyone: the
+      // approver of the first dynamic workflow step, after commit
+      // (startApprovalWorkflow, below). No separate Business Head message.
 
       // Attachments: written to disk BEFORE commit so a disk failure
       // still rolls back the DB rows (keeps the two in sync).
@@ -1472,12 +1451,6 @@ const createTravelRequest = async (req, res) => {
 
       let firstStep = null;
       if (!isDraft) {
-        if (policyDeviation) {
-          const travelerProfile = await getEmployeeProfileById(pool, approverEmployeeId);
-          if (travelerProfile?.business_head_id) {
-            await notify(travelerProfile.business_head_id, requestId, notifyMessage, ['Email']);
-          }
-        }
         firstStep = await startWorkflowSafely(pool, requestId);
       }
 
@@ -1485,7 +1458,7 @@ const createTravelRequest = async (req, res) => {
         message: isDraft
           ? 'Saved as draft.'
           : policyDeviation
-            ? 'Travel request submitted successfully. This request deviates from travel policy and requires Business Head approval before it can be approved.'
+            ? 'Travel request submitted successfully. It is outside your travel policy, so it follows the policy deviation approval set for this request type.'
             : 'Travel request submitted successfully.',
         requestId,
         policyDeviation,
@@ -1688,19 +1661,9 @@ const submitTravelRequest = async (req, res) => {
 
     // The request type's Approval workflow: writes every step into
     // tbl_approval_log, opens the first one and notifies its approver.
+    // (A policy deviation follows the same dynamic workflow — no fixed
+    // Business Head step.)
     const firstStep = await startWorkflowSafely(pool, id);
-
-    // A policy deviation also needs the Business Head (bhDecision) first.
-    if (travelRequest.policy_deviation) {
-      const travelerCode = travelRequest.target_employee_code || travelRequest.requester_code;
-      const travelerProfile = await pool.request().input('code', sql.VarChar, travelerCode).query(
-        'SELECT business_head_id FROM tbl_employees WHERE employee_code = @code'
-      );
-      const businessHeadId = travelerProfile.recordset[0]?.business_head_id;
-      if (businessHeadId) {
-        await notify(businessHeadId, Number(id), `Travel request #${id} from ${travelRequest.requester_code} has a policy deviation and needs your approval before it can be approved.`);
-      }
-    }
 
     const statusRow = await pool.request().input('id', sql.Int, id).query('SELECT status FROM tbl_travel_requests WHERE request_id = @id');
     const newStatus = statusRow.recordset[0]?.status || 'Pending Manager';
