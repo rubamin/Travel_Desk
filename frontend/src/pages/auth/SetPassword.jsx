@@ -4,6 +4,7 @@ import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import PasswordField from '../../components/auth/PasswordField';
 import PasswordChecklist from '../../components/auth/PasswordChecklist';
+import { PASSWORD_EXPIRY_DAYS } from '../../utils/passwordRules';
 
 const SESSION_EXPIRED_NOTICE = 'Your time to set a password ran out. Please sign in again with the password from the email.';
 
@@ -70,8 +71,9 @@ const SetPassword = () => {
           <div className="auth-brand-badge mb-3 mx-auto">TD</div>
           <h2 className="fw-bold mb-2 text-center">Set Your Password</h2>
           <p className="text-muted text-center mb-4">
-            Welcome{user?.employeeName ? `, ${user.employeeName}` : ''}. Before you continue, replace the
-            temporary password from the email with one of your own.
+            {user?.passwordExpired
+              ? `Hi${user?.employeeName ? ` ${user.employeeName}` : ''}, your password is older than ${PASSWORD_EXPIRY_DAYS} days and has expired. Set a new password to continue.`
+              : `Welcome${user?.employeeName ? `, ${user.employeeName}` : ''}. Before you continue, replace the temporary password from the email with one of your own.`}
           </p>
 
           {error && <div className="alert alert-danger">{error}</div>}
@@ -85,7 +87,13 @@ const SetPassword = () => {
               autoComplete="new-password"
               className="mb-2"
             />
-            <PasswordChecklist password={form.new_password} name={user?.employeeName} email={user?.officialEmail} />
+            <PasswordChecklist
+              password={form.new_password}
+              name={user?.employeeName}
+              email={user?.officialEmail}
+              employeeCode={user?.employeeId}
+              mobile={user?.mobileNumber}
+            />
 
             <PasswordField
               label="Repeat New Password"

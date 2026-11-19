@@ -4,8 +4,17 @@
 // mirrors the password rules in frontend/src/utils/passwordRules.js.
 // ==========================================================
 
-const PASSWORD_MIN_LENGTH = 11;
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 15;
 const PASSWORD_HISTORY_DEPTH = 3;
+// A password older than this must be replaced at the next sign-in.
+const PASSWORD_EXPIRY_DAYS = 90;
+// Words no password may contain (besides the person's own identifiers).
+const BLOCKED_PASSWORD_WORDS = Object.freeze(['rubamin']);
+
+// Wrong passwords in a row before the account is locked, and for how long.
+const MAX_FAILED_LOGINS = 3;
+const LOCKOUT_MINUTES = 30;
 const BCRYPT_ROUNDS = 10;
 
 // Name parts / email IDs shorter than this are too common to block.
@@ -47,12 +56,19 @@ const AUTH_AUDIT_ACTIONS = Object.freeze({
   PASSWORD_RESET_BY_OTP: 'PasswordResetByOtp',
   PASSWORD_RESET_BY_ADMIN: 'PasswordResetByAdmin',
   PASSWORD_SET_BY_SCRIPT: 'PasswordSetByScript',
+  ACCOUNT_LOCKED: 'AccountLocked',
+  ACCOUNT_UNLOCKED_BY_ADMIN: 'AccountUnlockedByAdmin',
   USER_CREATED: 'UserCreated'
 });
 
 module.exports = {
   PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
   PASSWORD_HISTORY_DEPTH,
+  PASSWORD_EXPIRY_DAYS,
+  BLOCKED_PASSWORD_WORDS,
+  MAX_FAILED_LOGINS,
+  LOCKOUT_MINUTES,
   BCRYPT_ROUNDS,
   MIN_IDENTITY_TOKEN_LENGTH,
   TEMP_PASSWORD_LENGTH,

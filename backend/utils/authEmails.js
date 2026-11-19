@@ -7,7 +7,8 @@
 const { sendMail } = require('./mailer');
 const { buildEmailHtml, escapeHtml } = require('./emailTemplate');
 const { buildFrontendLink } = require('./appUrl');
-const { OTP_VALID_MINUTES } = require('./passwordConstants');
+const { formatDateTime } = require('./dateFormat');
+const { OTP_VALID_MINUTES, MAX_FAILED_LOGINS, LOCKOUT_MINUTES } = require('./passwordConstants');
 
 const COMPANY_RED = '#c8102e';
 const SIGN_IN_PATH = '/login';
@@ -110,8 +111,46 @@ function sendPasswordChangedEmail({ name, email }) {
   }));
 }
 
+/**
+ * After MAX_FAILED_LOGINS wrong passwords: tells the employee, and
+ * separately every Main Admin (who can unlock it from Employee Master).
+ */
+async function sendAccountLockedEmails({ name, email, employeeCode, lockedUntil, adminEmails }) {
+  const until = formatDateTime(lockedUntil);
+  const sends = [deliver(email, 'Your account is locked', buildMessage({
+    heading: 'Your account is locked',
+    preheader: `Locked for ${LOCKOUT_MINUTES} minutes after ${MAX_FAILED_LOGINS} wrong passwords`,
+    before: [
+      `Hi ${name},`,
+      `Your Travel Desk account was locked after ${MAX_FAILED_LOGINS} wrong password attempts in a row.`
+    ],
+    details: [['Login ID', email], ['Locked until', `${until} (IST)`]],
+    after: [
+      `You can sign in again after ${LOCKOUT_MINUTES} minutes, or ask your administrator to unlock it sooner.`,
+      'If these attempts were not made by you, change your password after signing in or contact your administrator.'
+    ],
+    withSignIn: false
+  }))];
+
+  if (adminEmails.length > 0) {
+    sends.push(deliver(adminEmails.join(', '), `Account locked: ${name}`, buildMessage({
+      heading: 'An account was locked',
+      preheader: `${name} - ${MAX_FAILED_LOGINS} wrong passwords`,
+      before: [`The Travel Desk account below was locked after ${MAX_FAILED_LOGINS} wrong password attempts in a row.`],
+      details: [['Employee', name], ['Employee code', employeeCode || '-'], ['Login ID', email], ['Locked until', `${until} (IST)`]],
+      after: ['To unlock it now, open Employee Master, find the employee and click "Unlock".'],
+      withSignIn: true
+    })));
+  }
+
+  const results = await Promise.allSettled(sends);
+  results.filter((r) => r.status === 'rejected')
+    .forEach((r) => console.error('Failed to send an account-locked email:', r.reason?.message || r.reason));
+}
+
 module.exports = {
   EmailDeliveryError,
+  sendAccountLockedEmails,
   sendNewAccountEmail,
   sendAdminResetEmail,
   sendPasswordOtpEmail,

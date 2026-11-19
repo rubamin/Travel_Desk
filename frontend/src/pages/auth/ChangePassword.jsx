@@ -68,7 +68,13 @@ const ChangePassword = () => {
               autoComplete="new-password"
               className="mb-2"
             />
-            <PasswordChecklist password={form.new_password} name={user?.employeeName} email={user?.officialEmail} />
+            <PasswordChecklist
+              password={form.new_password}
+              name={user?.employeeName}
+              email={user?.officialEmail}
+              employeeCode={user?.employeeId}
+              mobile={user?.mobileNumber}
+            />
             <PasswordField
               label="Repeat New Password"
               name="confirm_password"

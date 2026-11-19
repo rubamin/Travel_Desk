@@ -91,9 +91,9 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
           <h6 className="fw-semibold mb-0">{item.label}</h6>
           <div>
             <span className="badge bg-light text-dark border me-1">{item.serviceType}</span>
-            {entries.length > 0
-              ? <span className="badge bg-success">{entries.length} entr{entries.length === 1 ? 'y' : 'ies'}</span>
-              : <span className="badge bg-warning text-dark">Pending</span>}
+            {entries.some((t) => t.file_path || t.original_name) && <span className="badge bg-success me-1">Ticket uploaded</span>}
+            {entries.some((t) => t.hr_remarks) && <span className="badge bg-info text-dark me-1">Remark added</span>}
+            {entries.length === 0 && <span className="badge bg-warning text-dark">Pending</span>}
           </div>
         </div>
 

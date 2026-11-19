@@ -7,6 +7,7 @@
 const { sql, connectDB } = require('../config/db');
 const { verifyUserToken, signUserToken, signPasswordChangeToken, SCOPE } = require('./jwt');
 const { SESSION_TOKEN_VERSION, AUTH_ERROR_CODES } = require('./passwordConstants');
+const { PASSWORD_EXPIRED_SQL } = require('./passwordService');
 
 /** A session problem with the HTTP status (and optional code) to return. */
 class SessionError extends Error {
@@ -23,7 +24,8 @@ function passwordStamp(passwordChangedAt) {
 
 /**
  * Token for a signed-in account: the limited password-change token when
- * the account must set a new password first, a normal session otherwise.
+ * the account must set a new password first (new account, admin reset,
+ * or the password expired), a normal session otherwise.
  */
 function issueSessionToken(account) {
   const claims = {
@@ -32,14 +34,16 @@ function issueSessionToken(account) {
     role: account.role,
     passwordStamp: passwordStamp(account.password_changed_at)
   };
-  return account.must_change_password ? signPasswordChangeToken(claims) : signUserToken(claims);
+  const mustSetNew = account.must_change_password || account.password_expired;
+  return mustSetNew ? signPasswordChangeToken(claims) : signUserToken(claims);
 }
 
 async function loadSessionAccount(userId) {
   const request = (await connectDB()).request();
   request.input('id', sql.Int, userId);
   const result = await request.query(`
-    SELECT TOP 1 is_active, must_change_password, password_changed_at
+    SELECT TOP 1 is_active, must_change_password, password_changed_at,
+      ${PASSWORD_EXPIRED_SQL} AS password_expired
     FROM tbl_employees
     WHERE id = @id
   `);
@@ -81,7 +85,9 @@ async function resolveSession(token) {
 
   return {
     user: { userId: decoded.userId, employeeId: decoded.employeeId, role: decoded.role },
-    passwordChangeRequired: isPasswordChangeToken || Boolean(account.must_change_password)
+    passwordChangeRequired: isPasswordChangeToken
+      || Boolean(account.must_change_password)
+      || Boolean(account.password_expired)
   };
 }
 

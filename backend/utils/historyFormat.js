@@ -149,6 +149,15 @@ function describeHistoryEntry(row) {
   } else if (row.action === 'TicketUploaded' && /by vendor/i.test(String(row.new_value || ''))) {
     title = 'Ticket uploaded by the vendor';
     detail = newText.replace(/\(by vendor\)/i, '').trim();
+  } else if (row.action === 'TicketUploaded') {
+    // new_value is "<booking> (document)", "(remarks)" or "(document + remarks)".
+    const raw = String(row.new_value || '');
+    const hasDocument = /\(document/i.test(raw);
+    const hasRemarks = /remarks\)/i.test(raw);
+    if (hasDocument && hasRemarks) title = 'Admin / HR uploaded the ticket and added remarks';
+    else if (hasRemarks) title = 'Admin / HR added remarks';
+    else if (hasDocument) title = 'Admin / HR uploaded the ticket / booking document';
+    detail = raw.replace(/\s*\((document \+ remarks|document|remarks)\)\s*$/i, '').trim();
   } else {
     detail = newText || oldText;
   }

@@ -4,7 +4,7 @@ import Pagination from '../../components/admin/Pagination';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import ProfitCenterSelect from '../../components/common/ProfitCenterSelect';
 import DateInput from '../../components/common/DateInput';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { roleLabel } from '../../utils/rbac';
 
 const emptyForm = {
@@ -172,7 +172,20 @@ const EmployeeMaster = () => {
     }
   };
 
+  const handleUnlock = async (row) => {
+    if (!window.confirm(`Unlock ${row.employee_name}'s account now? They can sign in again straight away.`)) return;
+    setMessage('');
+    try {
+      const response = await api.post(`/admin/employees/${row.id}/unlock`);
+      setMessage(response.data.message);
+      loadEmployees();
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Failed to unlock the account.');
+    }
+  };
+
   const isActive = (row) => row.is_active === true || row.is_active === 1;
+  const isLocked = (row) => row.is_locked === true || row.is_locked === 1;
   const inactiveOnPage = rows.filter((r) => !isActive(r));
   const allInactiveOnPageSelected = inactiveOnPage.length > 0 && inactiveOnPage.every((r) => selectedIds.includes(r.id));
 
@@ -462,8 +475,16 @@ const EmployeeMaster = () => {
                       {row.must_change_password ? (
                         <span className="badge bg-warning text-dark ms-1">Password not set yet</span>
                       ) : null}
+                      {isLocked(row) && (
+                        <span className="badge bg-danger ms-1" title={`Locked until ${formatDateTime(row.locked_until)}`}>
+                          Locked (wrong password)
+                        </span>
+                      )}
                     </td>
                     <td className="text-end">
+                      {isLocked(row) && (
+                        <button className="btn btn-sm btn-danger me-2" onClick={() => handleUnlock(row)} type="button">Unlock</button>
+                      )}
                       <button className="btn btn-sm btn-outline-primary me-2" onClick={() => openEditForm(row)} type="button">Edit</button>
                       {row.is_active === true || row.is_active === 1 ? (
                         <>

@@ -439,7 +439,8 @@ const uploadTicketByHR = async (req, res) => {
     // During the workflow the traveler is told once, when it is fully approved.
     if (travelerLookup.recordset.length > 0 && !inWorkflow) {
       const deviationText = overPolicy ? ` The amount (${rupees(amount)}) is above your policy limit — it has gone for deviation approval.` : '';
-      await notify(travelerLookup.recordset[0].id, Number(id), `Admin / HR added a ${what} for ${item ? item.label : 'your trip'} on request #${id}. It will be visible once Admin / HR approves it.${deviationText}`);
+      const whatText = req.file && hrRemarks ? 'ticket and remarks' : (req.file ? 'ticket / document' : 'remarks');
+      await notify(travelerLookup.recordset[0].id, Number(id), `Admin / HR added ${whatText} for ${item ? item.label : 'your trip'} on request #${id}. It will be visible once Admin / HR approves it.${deviationText}`);
     }
 
     const doneText = inWorkflow

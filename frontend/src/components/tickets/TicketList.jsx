@@ -41,6 +41,9 @@ const TicketList = ({ tickets, requestId, onApprove, showPolicy = false }) => {
                 <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
                   <span className="fw-semibold">
                     {t.file_path || t.original_name ? (t.original_name || 'Ticket file') : 'Admin / HR remarks'}{' '}
+                    <span className={`badge ms-1 ${t.file_path || t.original_name ? 'bg-primary' : 'bg-info text-dark'}`}>
+                      {t.file_path || t.original_name ? (t.hr_remarks ? 'Ticket uploaded + Remark added' : 'Ticket uploaded') : 'Remark added'}
+                    </span>
                     {t.hr_approved_at ? (
                       <span className="badge bg-success ms-1">Approved</span>
                     ) : (

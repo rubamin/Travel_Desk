@@ -1,14 +1,30 @@
 const bcrypt = require('bcryptjs');
 const { sql, connectDB } = require('../config/db');
-const { BCRYPT_ROUNDS, PASSWORD_HISTORY_DEPTH } = require('./passwordConstants');
+const {
+  BCRYPT_ROUNDS,
+  PASSWORD_HISTORY_DEPTH,
+  PASSWORD_EXPIRY_DAYS,
+  MAX_FAILED_LOGINS,
+  LOCKOUT_MINUTES
+} = require('./passwordConstants');
 const { findPasswordProblems } = require('./passwordPolicy');
 
 const CURRENT_PASSWORD_RULE = 'Not your current password';
 const RECENT_PASSWORD_RULE = `Not one of your last ${PASSWORD_HISTORY_DEPTH} passwords`;
 
+// password_expired: the password is older than PASSWORD_EXPIRY_DAYS (or
+// its age is unknown) and must be replaced at sign-in.
+// is_locked: too many wrong passwords, locked_until is still ahead.
+const PASSWORD_EXPIRED_SQL = `CASE WHEN password_changed_at IS NULL
+  OR password_changed_at < DATEADD(DAY, -${PASSWORD_EXPIRY_DAYS}, SYSUTCDATETIME()) THEN 1 ELSE 0 END`;
+const IS_LOCKED_SQL = 'CASE WHEN locked_until > SYSUTCDATETIME() THEN 1 ELSE 0 END';
+
 const ACCOUNT_COLUMNS = `
-  id, employee_code, employee_name, official_email, role, password,
-  is_active, must_change_password, password_changed_at
+  id, employee_code, employee_name, official_email, mobile_number, role, password,
+  is_active, must_change_password, password_changed_at,
+  failed_login_count, locked_until,
+  ${PASSWORD_EXPIRED_SQL} AS password_expired,
+  ${IS_LOCKED_SQL} AS is_locked
 `;
 
 async function findAccount(whereSql, name, type, value) {
@@ -55,7 +71,9 @@ async function loadRecentHashes(userId) {
 async function findNewPasswordProblems(account, newPassword) {
   const problems = findPasswordProblems(newPassword, {
     name: account.employee_name,
-    email: account.official_email
+    email: account.official_email,
+    employeeCode: account.employee_code,
+    mobile: account.mobile_number
   });
   if (await matchesAnyHash(newPassword, [account.password])) {
     problems.push(CURRENT_PASSWORD_RULE);
@@ -114,7 +132,72 @@ async function replacePassword(tx, { account, newPassword, mustChange }) {
   return result.recordset[0].password_changed_at;
 }
 
+/**
+ * True when the account must set a new password before anything else:
+ * new account / admin reset, or the password is older than
+ * PASSWORD_EXPIRY_DAYS.
+ */
+function needsNewPassword(account) {
+  return Boolean(account && (account.must_change_password || account.password_expired));
+}
+
+/**
+ * Counts one wrong password. On the MAX_FAILED_LOGINS-th in a row the
+ * account is locked for LOCKOUT_MINUTES and the counter starts again.
+ * Done in one UPDATE so parallel attempts can't slip past the limit.
+ * Returns { locked, lockedUntil, attemptsLeft }.
+ */
+async function recordFailedLogin(userId) {
+  const request = (await connectDB()).request();
+  request.input('id', sql.Int, userId);
+  request.input('maxFailed', sql.Int, MAX_FAILED_LOGINS);
+  request.input('lockMinutes', sql.Int, LOCKOUT_MINUTES);
+  const result = await request.query(`
+    UPDATE tbl_employees
+    SET locked_until = CASE WHEN failed_login_count + 1 >= @maxFailed
+                            THEN DATEADD(MINUTE, @lockMinutes, SYSUTCDATETIME()) ELSE locked_until END,
+        failed_login_count = CASE WHEN failed_login_count + 1 >= @maxFailed THEN 0 ELSE failed_login_count + 1 END
+    OUTPUT INSERTED.failed_login_count, INSERTED.locked_until,
+           CASE WHEN INSERTED.locked_until > SYSUTCDATETIME() THEN 1 ELSE 0 END AS is_locked
+    WHERE id = @id
+  `);
+  const row = result.recordset[0] || {};
+  const locked = Boolean(row.is_locked);
+  return {
+    locked,
+    lockedUntil: row.locked_until || null,
+    attemptsLeft: locked ? 0 : MAX_FAILED_LOGINS - (row.failed_login_count || 0)
+  };
+}
+
+/** Clears the wrong-password counter and any lock (sign-in, admin unlock). */
+async function clearFailedLogins(userId) {
+  const request = (await connectDB()).request();
+  request.input('id', sql.Int, userId);
+  const result = await request.query(`
+    UPDATE tbl_employees SET failed_login_count = 0, locked_until = NULL
+    OUTPUT DELETED.locked_until
+    WHERE id = @id
+  `);
+  return result.recordset[0] || null;
+}
+
+/** Official emails of every active Main Admin (told when an account is locked). */
+async function findAdminEmails() {
+  const result = await (await connectDB()).request().query(`
+    SELECT official_email FROM tbl_employees
+    WHERE role = 'MainAdmin' AND is_active = 1 AND official_email IS NOT NULL AND official_email <> ''
+  `);
+  return result.recordset.map((row) => row.official_email);
+}
+
 module.exports = {
+  PASSWORD_EXPIRED_SQL,
+  IS_LOCKED_SQL,
+  needsNewPassword,
+  recordFailedLogin,
+  clearFailedLogins,
+  findAdminEmails,
   findAccountById,
   findAccountByEmail,
   hashPassword,

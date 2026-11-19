@@ -4,6 +4,7 @@ const {
   getEmployeeDropdown,
   createEmployee,
   emailNewPassword,
+  unlockAccount,
   updateEmployee,
   deactivateEmployee,
   activateEmployees,
@@ -24,6 +25,7 @@ router.post('/bulk-upload', uploadSingleFile('file'), bulkUploadEmployees);
 // Bulk-uploaded employees start inactive; activating sends the sign-in e-mail.
 router.post('/activate', activateEmployees);
 router.post('/:id/email-password', emailNewPassword);
+router.post('/:id/unlock', unlockAccount);
 router.put('/:id', updateEmployee);
 router.delete('/:id', deactivateEmployee);
 

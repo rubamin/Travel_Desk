@@ -8,7 +8,9 @@ const { parseDateOfBirth, ageSql } = require('../../utils/age');
 const { recordAudit } = require('../../utils/auditLog');
 const { withTransaction } = require('../../utils/transaction');
 const { generateTempPassword } = require('../../utils/passwordPolicy');
-const { findAccountById, hashPassword, replacePassword } = require('../../utils/passwordService');
+const {
+  findAccountById, hashPassword, replacePassword, clearFailedLogins, IS_LOCKED_SQL
+} = require('../../utils/passwordService');
 const { EmailDeliveryError, sendNewAccountEmail, sendAdminResetEmail } = require('../../utils/authEmails');
 const { AUTH_AUDIT_ACTIONS } = require('../../utils/passwordConstants');
 
@@ -59,6 +61,7 @@ const listEmployees = async (req, res) => {
         e.id, e.employee_code, e.employee_name, e.official_email, e.mobile_number,
         e.designation, e.grade, e.department, e.profit_center, e.company_code, e.plant_location,
         e.role, e.is_active, e.must_change_password, e.created_at,
+        e.locked_until, ${IS_LOCKED_SQL.replace(/locked_until/g, 'e.locked_until')} AS is_locked,
         e.reporting_manager_id, rm.employee_name AS reporting_manager_name,
         e.business_head_id, bh.employee_name AS business_head_name,
         e.frequent_flyer_number, e.passport_number, e.aadhaar_number,
@@ -263,6 +266,33 @@ const createEmployee = async (req, res) => {
 };
 
 /**
+ * POST /api/admin/employees/:id/unlock
+ * Lifts the lock set after too many wrong passwords, before its
+ * 30 minutes are up, and resets the wrong-password counter.
+ */
+const unlockAccount = async (req, res) => {
+  try {
+    const account = await findAccountById(Number(req.params.id));
+    if (!account) {
+      return res.status(404).json({ message: 'Employee not found.' });
+    }
+
+    await clearFailedLogins(account.id);
+    await recordAudit(null, req.user.userId, AUTH_AUDIT_ACTIONS.ACCOUNT_UNLOCKED_BY_ADMIN, null,
+      `${account.employee_code} (${account.official_email})`);
+
+    return res.status(200).json({
+      message: account.is_locked
+        ? `${account.employee_name}'s account is unlocked. They can sign in now.`
+        : `${account.employee_name}'s account was not locked. The wrong-password count was reset.`
+    });
+  } catch (error) {
+    console.error('Failed to unlock account:', error);
+    return res.status(500).json({ message: 'Server error while unlocking the account.' });
+  }
+};
+
+/**
  * POST /api/admin/employees/:id/email-password
  * Replaces the password with a new random temporary one and emails it;
  * the employee must set their own at next sign-in. If the email can't
@@ -287,6 +317,8 @@ const emailNewPassword = async (req, res) => {
       // Sent before commit: if the email fails, the old password stays.
       await sendAdminResetEmail({ name: account.employee_name, email: account.official_email, tempPassword });
     });
+    // A fresh temporary password also lifts a wrong-password lock.
+    await clearFailedLogins(account.id);
 
     return res.status(200).json({
       message: `A new temporary password was emailed to ${account.official_email}. They must set their own password at next sign-in.`
@@ -867,6 +899,7 @@ module.exports = {
   getEmployeeDropdown,
   createEmployee,
   emailNewPassword,
+  unlockAccount,
   updateEmployee,
   deactivateEmployee,
   activateEmployees,

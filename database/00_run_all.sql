@@ -104,4 +104,5 @@
 :r scripts/030_bh_pick_specific_approver_mapping_alternate.sql
 :r scripts/033_leave_based_alternate.sql
 :r scripts/034_optional_employee_mobile.sql
+:r scripts/035_password_expiry_and_account_lockout.sql
 GO

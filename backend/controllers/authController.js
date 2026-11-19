@@ -9,11 +9,21 @@ const {
   findAccountByEmail,
   findNewPasswordProblems,
   describePasswordProblems,
-  replacePassword
+  replacePassword,
+  recordFailedLogin,
+  clearFailedLogins,
+  findAdminEmails,
+  PASSWORD_EXPIRED_SQL
 } = require('../utils/passwordService');
 const { INVALID_OTP_MESSAGE, isOtpFormat, canIssueOtp, issueOtp, checkOtp, markOtpUsed } = require('../utils/passwordOtp');
-const { sendPasswordOtpEmail, sendPasswordChangedEmail } = require('../utils/authEmails');
-const { AUTH_AUDIT_ACTIONS } = require('../utils/passwordConstants');
+const { sendPasswordOtpEmail, sendPasswordChangedEmail, sendAccountLockedEmails } = require('../utils/authEmails');
+const { formatTime } = require('../utils/dateFormat');
+const {
+  AUTH_AUDIT_ACTIONS,
+  PASSWORD_EXPIRY_DAYS,
+  MAX_FAILED_LOGINS,
+  LOCKOUT_MINUTES
+} = require('../utils/passwordConstants');
 
 const FORGOT_PASSWORD_REPLY = {
   message: 'If an account exists for that email, a 6-digit code has been sent to it.'
@@ -69,7 +79,8 @@ async function loadUserProfile(id) {
   const request = (await connectDB()).request();
   request.input('id', sql.Int, id);
   const result = await request.query(`
-    SELECT TOP 1 id, employee_code, employee_name, official_email, role, must_change_password, ${IS_MANAGER_SQL}
+    SELECT TOP 1 id, employee_code, employee_name, official_email, mobile_number, role, must_change_password,
+      ${PASSWORD_EXPIRED_SQL} AS password_expired, ${IS_MANAGER_SQL}
     FROM tbl_employees
     WHERE id = @id
   `);
@@ -81,9 +92,12 @@ async function loadUserProfile(id) {
     employeeId: employee.employee_code,
     employeeName: employee.employee_name,
     officialEmail: employee.official_email,
+    // Own mobile number: only used by the password checklist.
+    mobileNumber: employee.mobile_number || null,
     role: normalizeRole(employee.role),
     isManager: Boolean(employee.is_manager),
-    mustChangePassword: Boolean(employee.must_change_password)
+    passwordExpired: Boolean(employee.password_expired) && !employee.must_change_password,
+    mustChangePassword: Boolean(employee.must_change_password) || Boolean(employee.password_expired)
   };
 }
 
@@ -134,7 +148,7 @@ async function saveOwnPassword(account, newPassword, auditAction, extraWork) {
     return changedAt;
   });
   await notifyPasswordChanged(account);
-  return { ...account, must_change_password: false, password_changed_at: passwordChangedAt };
+  return { ...account, must_change_password: false, password_expired: false, password_changed_at: passwordChangedAt };
 }
 
 function sendError(res, error, logMessage, fallbackMessage) {
@@ -145,12 +159,56 @@ function sendError(res, error, logMessage, fallbackMessage) {
   return res.status(500).json({ message: fallbackMessage });
 }
 
+function lockedMessage(lockedUntil) {
+  return `Your account is locked after ${MAX_FAILED_LOGINS} wrong password attempts. `
+    + `Try again after ${formatTime(lockedUntil)} (IST), or ask your administrator to unlock it.`;
+}
+
+/** Lock emails are informational: a failure is only logged. */
+async function notifyAccountLocked(account, lockedUntil) {
+  try {
+    await sendAccountLockedEmails({
+      name: account.employee_name,
+      email: account.official_email,
+      employeeCode: account.employee_code,
+      lockedUntil,
+      adminEmails: await findAdminEmails()
+    });
+  } catch (error) {
+    console.error('Failed to send the account-locked emails:', error.message);
+  }
+}
+
+/**
+ * Counts a wrong password and replies. The MAX_FAILED_LOGINS-th wrong
+ * password in a row locks the account for LOCKOUT_MINUTES and emails the
+ * employee and every Main Admin.
+ */
+async function rejectWrongPassword(res, account) {
+  const failure = await recordFailedLogin(account.id);
+  await recordAudit(null, account.id, AUTH_AUDIT_ACTIONS.LOGIN_FAILED);
+
+  if (failure.locked) {
+    await recordAudit(null, account.id, AUTH_AUDIT_ACTIONS.ACCOUNT_LOCKED, null,
+      `${MAX_FAILED_LOGINS} wrong passwords - locked for ${LOCKOUT_MINUTES} minutes`);
+    await notifyAccountLocked(account, failure.lockedUntil);
+    return res.status(423).json({ message: lockedMessage(failure.lockedUntil) });
+  }
+
+  const tries = `${failure.attemptsLeft} attempt${failure.attemptsLeft === 1 ? '' : 's'}`;
+  return res.status(401).json({
+    message: `Invalid email or password. ${tries} left before the account is locked for ${LOCKOUT_MINUTES} minutes.`
+  });
+}
+
 /**
  * POST /api/auth/login
  * Validates email + password against tbl_employees (this project's
  * "Users" table — Employee/BusinessHead/HRAdmin/MainAdmin/Finance all log in
  * here; Vendor is NOT a login role, see vendorAuthController.js).
- * An account that must set a new password first gets the limited
+ * A locked account is refused even with the right password.
+ * An account that must set a new password first (new account, admin
+ * reset, or password older than PASSWORD_EXPIRY_DAYS) gets the limited
  * 30-minute token (user.mustChangePassword = true).
  */
 const login = async (req, res) => {
@@ -162,12 +220,19 @@ const login = async (req, res) => {
 
   try {
     const account = await findLoginAccount(official_email);
-    const isPasswordValid = account ? await bcrypt.compare(password, account.password) : false;
-
-    if (!isPasswordValid) {
-      if (account) await recordAudit(null, account.id, AUTH_AUDIT_ACTIONS.LOGIN_FAILED);
+    if (!account) {
       return res.status(401).json({ message: 'Invalid email or password.' });
     }
+    if (account.is_locked) {
+      return res.status(423).json({ message: lockedMessage(account.locked_until) });
+    }
+    if (!(await bcrypt.compare(password, account.password))) {
+      return rejectWrongPassword(res, account);
+    }
+    if (account.failed_login_count > 0 || account.locked_until) {
+      await clearFailedLogins(account.id);
+    }
+
     if (!account.is_active) {
       return res.status(403).json({ message: 'This account is not active. Please contact your administrator.' });
     }
@@ -175,11 +240,16 @@ const login = async (req, res) => {
       return res.status(403).json({ message: 'This account type cannot log in with a password.' });
     }
 
-    await recordAudit(null, account.id, AUTH_AUDIT_ACTIONS.LOGIN, null,
-      account.must_change_password ? 'Must set a new password' : null);
+    const expired = Boolean(account.password_expired) && !account.must_change_password;
+    let note = null;
+    if (account.must_change_password) note = 'Must set a new password';
+    else if (expired) note = `Password expired (older than ${PASSWORD_EXPIRY_DAYS} days)`;
+    await recordAudit(null, account.id, AUTH_AUDIT_ACTIONS.LOGIN, null, note);
 
-    return sendSession(res, account,
-      account.must_change_password ? 'Please set a new password to continue.' : 'Login successful');
+    let message = 'Login successful';
+    if (account.must_change_password) message = 'Please set a new password to continue.';
+    else if (expired) message = `Your password is older than ${PASSWORD_EXPIRY_DAYS} days and has expired. Please set a new password to continue.`;
+    return sendSession(res, account, message);
   } catch (error) {
     return sendError(res, error, 'Login failed:', 'Server error during login.');
   }

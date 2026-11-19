@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const {
   PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  BLOCKED_PASSWORD_WORDS,
   MIN_IDENTITY_TOKEN_LENGTH,
   TEMP_PASSWORD_LENGTH,
   TEMP_PASSWORD_SETS
@@ -8,10 +10,13 @@ const {
 
 // Labels match the live checklist on the screen
 // (frontend/src/utils/passwordRules.js) word for word.
-const IDENTITY_RULE = 'Does not contain your name or email ID';
+const IDENTITY_RULE = 'Does not contain your name, email ID, employee code, mobile number or "Rubamin"';
 
 const CHARACTER_RULES = [
-  { label: `At least ${PASSWORD_MIN_LENGTH} characters`, test: (p) => p.length >= PASSWORD_MIN_LENGTH },
+  {
+    label: `${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters`,
+    test: (p) => p.length >= PASSWORD_MIN_LENGTH && p.length <= PASSWORD_MAX_LENGTH
+  },
   { label: 'An upper-case letter', test: (p) => /[A-Z]/.test(p) },
   { label: 'A lower-case letter', test: (p) => /[a-z]/.test(p) },
   { label: 'A number', test: (p) => /[0-9]/.test(p) },
@@ -20,13 +25,19 @@ const CHARACTER_RULES = [
 ];
 
 /**
- * Name parts and the email ID (the part before "@"), lower-cased, that a
- * password must not contain.
+ * Parts of the account identifier, lower-cased, that a password must not
+ * contain: name parts (user name), the email ID (part before "@"), the
+ * employee code (login ID), the mobile number, plus the blocked words
+ * ("rubamin").
  */
-function identityTokens({ name, email }) {
+function identityTokens({ name, email, employeeCode, mobile }) {
   const nameParts = String(name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u);
   const emailId = String(email || '').toLowerCase().split('@')[0];
-  return [...nameParts, emailId].filter((token) => token.length >= MIN_IDENTITY_TOKEN_LENGTH);
+  const code = String(employeeCode || '').toLowerCase().trim();
+  const mobileDigits = String(mobile || '').replace(/\D/g, '');
+  return [...nameParts, emailId, code, mobileDigits]
+    .filter((token) => token.length >= MIN_IDENTITY_TOKEN_LENGTH)
+    .concat(BLOCKED_PASSWORD_WORDS);
 }
 
 /**
@@ -38,7 +49,7 @@ function findPasswordProblems(password, identity) {
   const value = String(password || '');
   const problems = CHARACTER_RULES.filter((rule) => !rule.test(value)).map((rule) => rule.label);
   const lowered = value.toLowerCase();
-  if (identityTokens(identity).some((token) => lowered.includes(token))) {
+  if (identityTokens(identity || {}).some((token) => lowered.includes(token))) {
     problems.push(IDENTITY_RULE);
   }
   return problems;
