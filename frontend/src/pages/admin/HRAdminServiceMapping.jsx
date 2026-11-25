@@ -3,6 +3,8 @@ import api from '../../services/api';
 import { roleLabel } from '../../utils/rbac';
 import MultiCheckSelect from '../../components/common/MultiCheckSelect';
 import { isoDateToDisplay } from '../../utils/dateFormat';
+import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
+import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
 
 const FINANCE = 'Finance';
 
@@ -13,9 +15,11 @@ const SERVICES = [
   { value: 'Flight-International', label: 'International Flight Booking' },
   { value: 'Hotel', label: 'Hotel Booking (Domestic & International)' },
   { value: 'Train', label: 'Train Booking' },
-  { value: FINANCE, label: 'Finance (Expense Claims)' }
+  // Finance (expense claims) only while the expense module is on.
+  ...(EXPENSE_MODULE_ENABLED ? [{ value: FINANCE, label: 'Finance (Expense Claims)' }] : [])
 ];
 const serviceLabel = (value) => SERVICES.find((s) => s.value === value)?.label || value;
+const PAGE_TITLE = EXPENSE_MODULE_ENABLED ? 'Admin / HR & Finance Mapping' : 'Admin / HR Mapping';
 
 // Alternate user (optional, no dates): whenever the Responsible Person is
 // on leave (they add it from My Profile), everything mapped to them goes
@@ -40,6 +44,7 @@ const headStyle = { background: '#1f4e79', color: '#fff', verticalAlign: 'middle
 
 const HRAdminServiceMapping = () => {
   const [groups, setGroups] = useState([]);
+  const cf = useColumnFilters();
   const [users, setUsers] = useState([]);
   const [profitCenters, setProfitCenters] = useState([]);
   const [message, setMessage] = useState('');
@@ -57,7 +62,8 @@ const HRAdminServiceMapping = () => {
   const loadGroups = useCallback(async () => {
     try {
       const res = await api.get('/admin/hr-admin-mapping/service-groups');
-      setGroups(res.data.rows || []);
+      // Finance mappings stay saved but are not shown while the expense module is off.
+      setGroups((res.data.rows || []).filter((g) => EXPENSE_MODULE_ENABLED || g.service_type !== FINANCE));
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load mappings.');
     }
@@ -203,16 +209,23 @@ const HRAdminServiceMapping = () => {
   };
 
   const q = filter.trim().toLowerCase();
-  const visibleGroups = q
+  const searchedGroups = q
     ? groups.filter((g) => [serviceLabel(g.service_type), g.employee_name, g.official_email, g.alternate?.delegate_name, ...g.profit_centers]
       .some((v) => String(v || '').toLowerCase().includes(q)))
     : groups;
+  const visibleGroups = filterRows(searchedGroups, cf.debounced, {
+    service: (g) => serviceLabel(g.service_type),
+    profit_centers: (g) => g.profit_centers.join(' '),
+    person: (g) => `${g.employee_name || ''} ${g.user_active ? '' : 'inactive'}`,
+    email: (g) => g.official_email,
+    alternate: (g) => (g.alternate ? `${g.alternate.delegate_name} ${g.alternate.delegate_code}` : '')
+  }, ['service']);
 
   return (
     <div className="p-4">
       <div className="d-flex justify-content-between align-items-center mb-3">
         <div>
-          <h2 className="fw-bold mb-1">Admin / HR &amp; Finance Mapping</h2>
+          <h2 className="fw-bold mb-1">{PAGE_TITLE}</h2>
           <p className="text-muted mb-0">
             One row per service: tick the profit centers and pick the Responsible Person. Requests from those profit
             centers for that service go to them — or to their alternate on the days they have marked as leave in My Profile.
@@ -339,6 +352,7 @@ const HRAdminServiceMapping = () => {
                   <th style={headStyle}>Alternate</th>
                   <th style={{ ...headStyle, width: 1 }}></th>
                 </tr>
+                <FilterRow columns={[{ key: 'service', options: SERVICES.map((x) => ({ value: x.label, label: x.label })) }, { key: 'profit_centers' }, { key: 'person' }, { key: 'email' }, { key: 'alternate' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {visibleGroups.map((g) => (
@@ -370,7 +384,7 @@ const HRAdminServiceMapping = () => {
                   </tr>
                 ))}
                 {visibleGroups.length === 0 && (
-                  <tr><td colSpan={6} className="text-center text-muted py-4">{groups.length ? 'No row matches the search.' : 'No active mappings yet.'}</td></tr>
+                  <tr><td colSpan={6} className="text-center text-muted py-4">{groups.length ? 'No row matches the search / filters.' : 'No active mappings yet.'}</td></tr>
                 )}
               </tbody>
             </table>

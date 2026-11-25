@@ -1,6 +1,7 @@
 import React from 'react';
 import { Paperclip, X } from 'lucide-react';
 import useFileInput from '../../hooks/useFileInput';
+import FileUploadHelp from '../common/FileUploadHelp';
 
 const DEFAULT_ACCEPTED_TYPES = ['.pdf', '.jpg', '.jpeg', '.png'];
 const DEFAULT_MAX_FILE_SIZE = 4 * 1024 * 1024; // 4MB
@@ -73,7 +74,7 @@ const FileDropzone = ({
       >
         <Paperclip size={18} className="mb-1 text-muted" />
         <div className="small text-muted">
-          Click to browse, drag a file here, or press Ctrl+V to paste — {typesLabel}, max {maxSizeLabel}
+          Click to browse, drag a file here, or click here and press Ctrl+V to paste — {typesLabel}, max {maxSizeLabel}
         </div>
         <input
           ref={inputRef}
@@ -84,6 +85,8 @@ const FileDropzone = ({
           onChange={handleInputChange}
         />
       </div>
+
+      <FileUploadHelp />
 
       {error && <div className="text-danger small mt-1">{error}</div>}
 

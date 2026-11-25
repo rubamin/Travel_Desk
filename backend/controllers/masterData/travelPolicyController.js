@@ -1,22 +1,38 @@
 const { sql, connectDB } = require('../../config/db');
+const { columnFilterSql } = require('../../utils/columnFilters');
 const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell, normalizeHeader, parseYesNo, parseAmount } = require('../../utils/spreadsheet');
 
 const REQUEST_TYPES = ['Car', 'Train', 'Flight-Domestic', 'Flight-International'];
+
+// Column filters of the Travel Policy table (utils/columnFilters.js).
+const TRAVEL_FILTER_COLUMNS = {
+  grade: 'grade_or_designation',
+  request_type: { sql: 'request_type', exact: true },
+  eligible: { sql: "CASE WHEN is_eligible = 1 THEN 'Yes' ELSE 'No' END", exact: true },
+  travel_class: 'travel_class',
+  max_amount: 'max_amount',
+  remarks: 'remarks',
+  status: { sql: "CASE WHEN is_active = 0 THEN 'Inactive' ELSE 'Active' END", exact: true }
+};
 const REQUIRED_FIELDS = ['grade_or_designation', 'request_type'];
 
 const listPolicies = async (req, res) => {
   try {
     const pool = await connectDB();    const { page, pageSize, offset } = parsePagination(req.query);
 
-    const countResult = await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_travel_policy');
+    const countRequest = pool.request();
+    const countFilters = columnFilterSql(countRequest, req.query, TRAVEL_FILTER_COLUMNS);
+    const countResult = await countRequest.query(`SELECT COUNT(*) AS totalCount FROM tbl_travel_policy WHERE 1 = 1${countFilters}`);
 
     const listRequest = pool.request();
     listRequest.input('offset', sql.Int, offset);
     listRequest.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequest, req.query, TRAVEL_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
       SELECT policy_id, grade_or_designation, request_type, is_eligible, travel_class, max_amount, remarks, is_active
       FROM tbl_travel_policy
+      WHERE 1 = 1${listFilters}
       ORDER BY grade_or_designation, request_type
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);

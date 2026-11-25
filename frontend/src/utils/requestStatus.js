@@ -1,5 +1,9 @@
+import { EXPENSE_MODULE_ENABLED } from './features';
+
+const EXPENSE_STATUSES = ['Expense Pending', 'Finance Approved', 'Settled'];
+
 // Mirrors backend/utils/requestStatus.js
-export const REQUEST_STATUSES = [
+const ALL_REQUEST_STATUSES = [
   'Draft',
   'Pending Manager',
   'Manager Approved',
@@ -14,6 +18,12 @@ export const REQUEST_STATUSES = [
   'Rejected',
   'Needs More Info'
 ];
+
+// While the expense module is off a trip ends at "Trip Completed" (Closed):
+// the expense / Finance statuses are not offered anywhere.
+export const REQUEST_STATUSES = EXPENSE_MODULE_ENABLED
+  ? ALL_REQUEST_STATUSES
+  : ALL_REQUEST_STATUSES.filter((s) => !EXPENSE_STATUSES.includes(s));
 
 const BADGE_CLASS_BY_STATUS = {
   Draft: 'bg-secondary',

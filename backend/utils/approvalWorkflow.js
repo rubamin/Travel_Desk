@@ -2,6 +2,7 @@ const { sql } = require('../config/db');
 const { notify } = require('./notificationService');
 const { resolveHRAdminsForRequest } = require('./hrRouting');
 const { clearHrStep, hasBookingInWorkflow, releaseBookedTickets } = require('./hrBookingStep');
+const { findMatchingRule } = require('./workflowRules');
 
 /**
  * Dynamic Approval Workflow (tbl_approval_workflow — see
@@ -147,6 +148,20 @@ async function getAllWorkflows(pool) {
 async function getWorkflowSteps(pool, requestType, stage) {
   const all = await getAllWorkflows(pool);
   return all[requestType] ? all[requestType][stage] : [...DEFAULT_WORKFLOW[stage]];
+}
+
+/**
+ * The steps for one traveler: a matching Special workflow
+ * (utils/workflowRules.js — specific user / post / department / role)
+ * replaces the normal one; otherwise the normal workflow of the type.
+ * A special rule with no Deviation steps uses the normal Deviation steps.
+ * @returns {Promise<{steps: string[], rule: object|null}>}
+ */
+async function getStepsForTraveler(pool, travelerUserId, requestType, stage) {
+  const rule = await findMatchingRule(pool, travelerUserId, requestType);
+  const ruleSteps = rule ? (stage === 'Approval' ? rule.approval : rule.deviation) : [];
+  if (rule && ruleSteps.length > 0) return { steps: ruleSteps, rule };
+  return { steps: await getWorkflowSteps(pool, requestType, stage), rule: null };
 }
 
 /** Returns an error message, or null when the lists are valid. */
@@ -565,8 +580,15 @@ async function startApprovalWorkflow(pool, requestId) {
   await cancelPendingSteps(pool, requestId);
   // New round: earlier Admin / HR approvals of their bookings no longer hold.
   await clearHrStep(pool, requestId, 'reset');
-  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Approval');
+  const { steps, rule } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Approval');
   const resolved = await resolveSteps(pool, ctx, steps);
+  if (rule) {
+    // Shown on the request's timeline / approval history.
+    resolved.forEach((step) => {
+      const note = `Special workflow: ${rule.name}`;
+      step.comment = step.comment ? `${step.comment} (${note})` : note;
+    });
+  }
 
   for (const step of resolved) {
     // eslint-disable-next-line no-await-in-loop
@@ -660,7 +682,7 @@ async function activateNextStep(pool, requestId) {
 async function applyDeviationRouting(pool, requestId) {
   const ctx = await loadRequestContext(pool, requestId);
   await cancelPendingSteps(pool, requestId);
-  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Deviation');
+  const { steps } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation');
   const labels = [];
 
   const insert = async (role, approverId, action, comment) => pool.request()
@@ -700,7 +722,7 @@ async function applyDeviationRouting(pool, requestId) {
 
 /** Deviation steps that actually have someone to act, in order. */
 async function resolvedDeviationSteps(pool, ctx) {
-  const steps = await getWorkflowSteps(pool, requestTypeOf(ctx), 'Deviation');
+  const { steps } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation');
   const resolved = await resolveSteps(pool, ctx, steps);
   return resolved
     .map((s, index) => ({ stepNo: index + 1, role: s.role, userId: s.approverId, action: s.action }))
@@ -816,8 +838,9 @@ async function previewWorkflow(pool, {
     businessHeadPicked = group.businessHeadPicked;
   }
 
-  const workflow = await getAllWorkflows(pool);
   const type = REQUEST_TYPES.includes(requestType) ? requestType : 'Car';
+  const approvalSteps = await getStepsForTraveler(pool, travelerUserId, type, 'Approval');
+  const deviationSteps = await getStepsForTraveler(pool, travelerUserId, type, 'Deviation');
   const describe = (s) => {
     if (s.role === 'HRAdmin') return { role: s.role, label: roleLabel(s.role), approverName: 'Admin / HR (as per mapping)' };
     const skipped = s.action === 'Skipped';
@@ -830,9 +853,11 @@ async function previewWorkflow(pool, {
       note: s.comment
     };
   };
-  const approval = (await resolveSteps(pool, ctx, workflow[type].Approval)).map(describe);
-  const deviation = (await resolveSteps(pool, ctx, workflow[type].Deviation)).map(describe);
-  return { requestType: type, approval, deviation, groupNote, businessHeadTravelling, businessHeadPicked };
+  const approval = (await resolveSteps(pool, ctx, approvalSteps.steps)).map(describe);
+  const deviation = (await resolveSteps(pool, ctx, deviationSteps.steps)).map(describe);
+  // Name of the Special workflow used (null = normal workflow).
+  const specialWorkflow = approvalSteps.rule?.name || deviationSteps.rule?.name || null;
+  return { requestType: type, approval, deviation, groupNote, businessHeadTravelling, businessHeadPicked, specialWorkflow };
 }
 
 module.exports = {
@@ -846,6 +871,8 @@ module.exports = {
   parseStep,
   getAllWorkflows,
   getWorkflowSteps,
+  getStepsForTraveler,
+  MAX_STEPS,
   validateWorkflowInput,
   validateSpecificUsers,
   workflowUserNames,

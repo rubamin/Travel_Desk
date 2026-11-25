@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { isQuotationMandatory } from '../utils/vendorTypes';
 import { modeText, routeText } from '../utils/requestRoute';
+import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
 
 const TRIP_MODE_LABEL = {
   Car: 'Car',
@@ -13,6 +14,7 @@ const TRIP_MODE_LABEL = {
 
 const BookingManagement = () => {
   const [requests, setRequests] = useState([]);
+  const cf = useColumnFilters();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -31,6 +33,21 @@ const BookingManagement = () => {
   useEffect(() => {
     fetchAssignedRequests();
   }, []);
+
+  const quotationRequired = (r) => {
+    const carOnly = r.trip_mode ? r.trip_mode === 'Car' : (r.hr_services || []).every((x) => x === 'Car');
+    if (carOnly) return 'Not Required';
+    return isQuotationMandatory(r.trip_mode, r.flight_scope) ? 'Mandatory' : 'Optional';
+  };
+  const shownRequests = filterRows(requests, cf.debounced, {
+    request_id: (r) => r.request_id,
+    employee: (r) => `${r.requester_name || ''} ${r.requester_code || ''}`,
+    route: routeText,
+    mode: (r) => modeText(r, TRIP_MODE_LABEL),
+    required: quotationRequired,
+    quotation: (r) => (r.quotation_status === 'Pending BH Approval' ? 'Pending Deviation Approval' : r.quotation_status || 'None'),
+    status: (r) => statusLabel(r.status)
+  }, ['required']);
 
   return (
     <div className="p-4">
@@ -60,18 +77,19 @@ const BookingManagement = () => {
                 <th>Status</th>
                 <th></th>
               </tr>
+              <FilterRow columns={[{ key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'status' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
               {loading ? (
                 <tr>
                   <td colSpan="8" className="text-center py-4">Loading assigned requests...</td>
                 </tr>
-              ) : requests.length === 0 ? (
+              ) : shownRequests.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="text-center py-4">No assigned requests found.</td>
+                  <td colSpan="8" className="text-center py-4">{cf.active ? 'No request matches the filters.' : 'No assigned requests found.'}</td>
                 </tr>
               ) : (
-                requests.map((request) => {
+                shownRequests.map((request) => {
                   const mandatory = isQuotationMandatory(request.trip_mode, request.flight_scope);
                   // A hotel / car-only HR gets the row without the journey (hr_services instead).
                   const modeDisplay = modeText(request, TRIP_MODE_LABEL);

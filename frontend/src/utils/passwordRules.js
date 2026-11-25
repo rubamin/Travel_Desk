@@ -6,7 +6,8 @@ export const PASSWORD_MAX_LENGTH = 15;
 export const PASSWORD_HISTORY_DEPTH = 3;
 export const PASSWORD_EXPIRY_DAYS = 90;
 const MIN_IDENTITY_TOKEN_LENGTH = 3;
-const BLOCKED_PASSWORD_WORDS = ['rubamin'];
+// Empty: the company name "Rubamin" is allowed.
+const BLOCKED_PASSWORD_WORDS = [];
 
 function identityTokens({ name, email, employeeCode, mobile }) {
   const nameParts = String(name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u);
@@ -37,7 +38,7 @@ export function checkPasswordRules(password, identity = {}) {
     { label: 'A special character', met: /[^A-Za-z0-9\s]/.test(value) },
     { label: 'No spaces', met: value.length > 0 && !/\s/.test(value) },
     {
-      label: 'Does not contain your name, email ID, employee code, mobile number or "Rubamin"',
+      label: 'Does not contain your name, email ID, employee code or mobile number',
       met: value.length > 0 && !containsIdentity
     }
   ];

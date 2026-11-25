@@ -1084,7 +1084,7 @@ const BookTravel = () => {
           </div>
         )}
 
-        <div className="d-flex justify-content-between mt-4">
+        <div className="d-flex justify-content-between align-items-start mt-4 pt-3 border-top">
           <button className="btn btn-outline-secondary" type="button" onClick={goBack} disabled={step === 1}>Back</button>
           <div className="d-flex gap-2">
             {step === totalSteps && (

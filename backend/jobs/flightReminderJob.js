@@ -5,9 +5,11 @@ const { notify } = require('../utils/notificationService');
 
 // Configurable via env vars — not hardcoded. Defaults: remind travelers
 // whose next leg departs 24-48 hours from now, checked once daily.
-const LEAD_HOURS_MIN = Number(process.env.REMINDER_LEAD_HOURS_MIN) || 24;
-const LEAD_HOURS_MAX = Number(process.env.REMINDER_LEAD_HOURS_MAX) || 48;
-const CRON_SCHEDULE = process.env.REMINDER_CRON_SCHEDULE || '0 8 * * *'; // 8am daily
+// (REMINDER_LEAD_HOURS_MIN / _MAX / REMINDER_CRON_SCHEDULE — read in
+// utils/reminderSchedule.js, which the Email Templates screen also uses.)
+const { tripReminderSettings } = require('../utils/reminderSchedule');
+
+const { leadHoursMin: LEAD_HOURS_MIN, leadHoursMax: LEAD_HOURS_MAX, cron: CRON_SCHEDULE } = tripReminderSettings(); // 24-48h, 8am daily
 
 /**
  * Finds every ticket whose request has a journey leg departing within
@@ -50,7 +52,15 @@ async function runFlightReminderJob() {
           `${formatDateTime(row.departure_datetime)}. ` +
           `PNR/Booking ID: ${row.pnr_booking_id || 'N/A'}.`;
         // eslint-disable-next-line no-await-in-loop
-        await notify(travelerLookup.recordset[0].id, row.request_id, message);
+        await notify(travelerLookup.recordset[0].id, row.request_id, message, undefined, null, {
+          template: 'trip_reminder',
+          vars: {
+            fromCity: row.from_city,
+            toCity: row.to_city,
+            departure: formatDateTime(row.departure_datetime),
+            pnr: row.pnr_booking_id || 'N/A'
+          }
+        });
         sentCount += 1;
       }
 

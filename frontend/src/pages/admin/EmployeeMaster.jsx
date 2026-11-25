@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
+import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
 import Pagination from '../../components/admin/Pagination';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import ProfitCenterSelect from '../../components/common/ProfitCenterSelect';
 import DateInput from '../../components/common/DateInput';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { roleLabel } from '../../utils/rbac';
+import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
 
 const emptyForm = {
   employee_code: '',
@@ -27,15 +29,26 @@ const emptyForm = {
 
 // No HOD role — whoever is set as an employee's Reporting Manager approves
 // their travel requests and expense claims (Business Head if none).
-const ROLES = ['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance'];
+// Finance is hidden while the expense module is off (an employee who
+// already has it keeps it: their own role is always offered).
+const ROLES = ['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', ...(EXPENSE_MODULE_ENABLED ? ['Finance'] : [])];
+
 
 const EmployeeMaster = () => {
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
-  // '' = all, 'active', 'inactive' — "Inactive" is where bulk-uploaded employees wait.
-  const [statusFilter, setStatusFilter] = useState('');
+  // '' = all, 'active', 'inactive', 'locked' — "Inactive" is where bulk-uploaded
+  // employees wait; "locked" lists accounts blocked after too many wrong
+  // passwords. The account-locked e-mail links here with ?status=locked.
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get('status');
+    return ['active', 'inactive', 'locked'].includes(fromUrl) ? fromUrl : '';
+  });
   const [selectedIds, setSelectedIds] = useState([]);
   const [activating, setActivating] = useState(false);
   const [activationResults, setActivationResults] = useState([]);
@@ -56,7 +69,7 @@ const EmployeeMaster = () => {
   const loadEmployees = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search, status: statusFilter } });
+      const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search, status: statusFilter, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
@@ -64,7 +77,7 @@ const EmployeeMaster = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search, statusFilter]);
+  }, [page, search, statusFilter, cf.params]);
 
   const loadDropdown = useCallback(async () => {
     try {
@@ -254,7 +267,7 @@ const EmployeeMaster = () => {
 
       <BulkUploadPanel
         title="Upload Employee Master"
-        expectedColumns="Employee Code, Employee Name, Official Email ID, Mobile Number, Designation, Grade, Department, Profit Center, Company Code, Plant / Location, Reporting Manager (approves their requests), Business Head, Role (optional), Date of Birth (optional, dd/mm/yyyy)"
+        expectedColumns="Employee Code, Employee Name, Official Email ID, Mobile Number, Designation, Grade, Department, Profit Center, Company Code, Plant / Location, Reporting Manager (Employee Code or Name), Business Head (Code or Name — blank = found automatically from the reporting chain), Role (optional — blank keeps the current role), Date of Birth (optional, dd/mm/yyyy)"
         hint="Managers can be an Employee Code or a name (e.g. Chokshi, Payal Hemil). Upload Org Master first — every Profit Center must exist there. The full master workbook can be uploaded as-is. New employees are created INACTIVE and no e-mail is sent — activate them below (Status: Inactive) when ready; the sign-in e-mail goes out on activation. Existing employees keep their current status."
         onUpload={async (file) => {
           const formData = new FormData();
@@ -265,6 +278,7 @@ const EmployeeMaster = () => {
           return response.data;
         }}
         onComplete={loadEmployees}
+        templateName="employees"
       />
 
       {showForm && (
@@ -347,7 +361,7 @@ const EmployeeMaster = () => {
             <div className="col-md-4">
               <label className="form-label">Business Head</label>
               <select className="form-select" name="business_head_id" value={form.business_head_id} onChange={handleChange}>
-                <option value="">— None —</option>
+                <option value="">Automatic (from the reporting chain)</option>
                 {businessHeadOptions
                   .filter((e) => e.id !== editingId)
                   .map((e) => (
@@ -356,13 +370,13 @@ const EmployeeMaster = () => {
                     </option>
                   ))}
               </select>
-              <div className="form-text">Only employees with the Business Head role are listed.</div>
+              <div className="form-text">Leave on Automatic: the first Business Head above the Reporting Manager is used. Only Business Heads are listed.</div>
             </div>
 
             <div className="col-md-4">
               <label className="form-label">Role</label>
               <select className="form-select" name="role" value={form.role} onChange={handleChange}>
-                {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+                {(ROLES.includes(form.role) || !form.role ? ROLES : [...ROLES, form.role]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
             </div>
           </div>
@@ -395,13 +409,14 @@ const EmployeeMaster = () => {
               />
               <select
                 className="form-select"
-                style={{ maxWidth: '160px' }}
+                style={{ maxWidth: '220px' }}
                 value={statusFilter}
                 onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}
               >
                 <option value="">All statuses</option>
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
+                <option value="locked">Locked (wrong password)</option>
               </select>
               {loading && <span className="text-muted small">Loading...</span>}
             </div>
@@ -444,6 +459,7 @@ const EmployeeMaster = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
+                <FilterRow columns={[null, { key: 'code' }, { key: 'name' }, { key: 'email', placeholder: 'Email / mobile' }, { key: 'role', options: ROLES.map((r) => ({ value: r, label: roleLabel(r) })) }, { key: 'dob', placeholder: 'dd-mm-yyyy' }, { key: 'manager' }, { key: 'business_head' }, null, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row) => (

@@ -111,9 +111,10 @@ const VendorQuotationAccess = () => {
 
   if (status === 'error') {
     return (
-      <div className="min-vh-100 d-flex align-items-center justify-content-center bg-light p-3">
+      <div className="min-vh-100 d-flex align-items-center justify-content-center p-3">
         <div className="card shadow-sm border-0" style={{ maxWidth: '480px' }}>
           <div className="card-body p-4 text-center">
+            <img src="/logo-web.png" alt="Rubamin" className="mb-4" style={{ height: 36 }} />
             <h4 className="fw-bold mb-2">Link not valid</h4>
             <p className="text-muted mb-0">{errorMessage}</p>
             <p className="text-muted small mt-3 mb-0">
@@ -129,8 +130,12 @@ const VendorQuotationAccess = () => {
   const service = context.quotation.service || context.request.tripMode;
 
   return (
-    <div className="min-vh-100 bg-light p-3">
+    <div className="min-vh-100 p-3">
       <div className="container" style={{ maxWidth: '720px' }}>
+        <div className="d-flex align-items-center justify-content-between py-2 mb-3 border-bottom">
+          <img src="/logo-web.png" alt="Rubamin" style={{ height: 34 }} />
+          <span className="fw-semibold text-uppercase small text-muted" style={{ letterSpacing: '0.12em' }}>Vendor Quotation</span>
+        </div>
         <div className="card shadow-sm border-0 mb-3">
           <div className="card-body p-4">
             <h4 className="fw-bold mb-1">{service} Quotation for Request #{context.request.requestId}</h4>

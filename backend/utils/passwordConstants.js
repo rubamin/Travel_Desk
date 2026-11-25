@@ -10,10 +10,11 @@ const PASSWORD_HISTORY_DEPTH = 3;
 // A password older than this must be replaced at the next sign-in.
 const PASSWORD_EXPIRY_DAYS = 90;
 // Words no password may contain (besides the person's own identifiers).
-const BLOCKED_PASSWORD_WORDS = Object.freeze(['rubamin']);
+// Empty: the company name "Rubamin" is allowed.
+const BLOCKED_PASSWORD_WORDS = Object.freeze([]);
 
 // Wrong passwords in a row before the account is locked, and for how long.
-const MAX_FAILED_LOGINS = 3;
+const MAX_FAILED_LOGINS = 5;
 const LOCKOUT_MINUTES = 30;
 const BCRYPT_ROUNDS = 10;
 

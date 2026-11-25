@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { formatDate } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
+import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
 /**
  * Vendor quotations HR tried to finalize above the traveler's policy
@@ -13,6 +14,7 @@ import { rupees } from '../../utils/currency';
 const QuotationDeviationPanel = () => {
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
+  const cf = useColumnFilters();
 
   useEffect(() => {
     api.get('/hr/quotation-deviations')
@@ -32,9 +34,15 @@ const QuotationDeviationPanel = () => {
           <table className="table table-sm align-middle mb-0">
             <thead>
               <tr><th>Request</th><th>Traveler</th><th>For</th><th>Vendor</th><th>Total Amount (including GST + Services)</th><th>Limit</th><th>Step</th><th>Trip</th><th></th></tr>
+              <FilterRow columns={[{ key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'service', options: [...new Set(rows.map((r) => r.service))] }, { key: 'vendor' }, { key: 'amount' }, { key: 'limit' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {filterRows(rows, cf.debounced, {
+                request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name, service: (r) => r.service,
+                vendor: (r) => `${r.vendor_name || ''} ${r.vendor_code || ''}`, amount: (r) => r.amount_gst_inclusive,
+                limit: (r) => r.policy_cap, step: (r) => r.deviation_level_label,
+                trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+              }, ['service']).map((r) => (
                 <tr key={r.quote_id}>
                   <td>#{r.request_id}</td>
                   <td>{r.traveler_name || '—'}</td>

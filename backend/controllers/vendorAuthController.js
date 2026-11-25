@@ -9,10 +9,26 @@ const { resolveHRAdminsForRequest } = require('../utils/hrRouting');
 const { notify, notifyVendorEmail } = require('../utils/notificationService');
 const { writeAuditLog } = require('../utils/auditLog');
 const { writeTicketFileToDisk } = require('../utils/ticketFiles');
-const { buildEmailHtml } = require('../utils/emailTemplate');
 
 const { buildFrontendLink } = require('../utils/appUrl');
+const { formatDate } = require('../utils/dateFormat');
 const { loadQuoteRequestDetails } = require('../utils/quoteRequestDetails');
+
+// The booking (service) a quotation row is for — older rows only have travel_type.
+const QUOTE_SERVICE_SQL = 'COALESCE(q.service_type, q.travel_type, r.trip_mode)';
+
+/**
+ * SQL + input for "this vendor's quotation row(s) on this request", limited
+ * to the session's booking when it has one (links sent before per-booking
+ * links have no service: then every row of the vendor on the request).
+ */
+function scopeToBooking(request, { requestId, vendorCode, service }) {
+  request.input('requestId', sql.Int, requestId);
+  request.input('vendorCode', sql.NVarChar, vendorCode);
+  request.input('service', sql.VarChar, service || null);
+  return `q.request_id = @requestId AND q.vendor_code = @vendorCode
+    AND (@service IS NULL OR ${QUOTE_SERVICE_SQL} = @service)`;
+}
 
 /**
  * POST /api/vendor/generate-link
@@ -26,7 +42,7 @@ const { loadQuoteRequestDetails } = require('../utils/quoteRequestDetails');
  * configured).
  */
 const generateVendorLink = async (req, res) => {
-  const { requestId, vendorCode } = req.body || {};
+  const { requestId, vendorCode, serviceType } = req.body || {};
 
   if (!requestId || !vendorCode) {
     return res.status(400).json({ message: 'requestId and vendorCode are required.' });
@@ -68,12 +84,13 @@ const generateVendorLink = async (req, res) => {
 
     // Make sure there is a quotation record linking this vendor to this
     // request — this is the row verify-link will check against later.
+    const service = serviceType || travelRequest.trip_mode;
     const existingQuoteQuery = pool.request();
-    existingQuoteQuery.input('requestId', sql.Int, requestId);
-    existingQuoteQuery.input('vendorCode', sql.NVarChar, vendorCode);
+    const existingWhere = scopeToBooking(existingQuoteQuery, { requestId, vendorCode, service });
     const existingQuote = await existingQuoteQuery.query(`
-      SELECT TOP 1 quote_id FROM tbl_quotations
-      WHERE request_id = @requestId AND vendor_code = @vendorCode
+      SELECT TOP 1 q.quote_id FROM tbl_quotations q
+      INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
+      WHERE ${existingWhere}
     `);
 
     if (existingQuote.recordset.length === 0) {
@@ -83,16 +100,17 @@ const generateVendorLink = async (req, res) => {
       insertQuote.input('quotationNumber', sql.NVarChar, `QT-${requestId}-${vendor.id}-${Date.now()}`);
       insertQuote.input('fromLocation', sql.NVarChar, travelRequest.from_city);
       insertQuote.input('toLocation', sql.NVarChar, travelRequest.to_city);
-      insertQuote.input('travelType', sql.NVarChar, travelRequest.trip_mode);
+      insertQuote.input('travelType', sql.NVarChar, service);
+      insertQuote.input('serviceType', sql.VarChar, service);
       insertQuote.input('amount', sql.Decimal(10, 2), 0);
       await insertQuote.query(`
         INSERT INTO tbl_quotations (
           request_id, vendor_code, quotation_number, from_location, to_location,
-          travel_type, amount_gst_inclusive, quote_status
+          travel_type, service_type, amount_gst_inclusive, quote_status
         )
         VALUES (
           @requestId, @vendorCode, @quotationNumber, @fromLocation, @toLocation,
-          @travelType, @amount, 'Sent'
+          @travelType, @serviceType, @amount, 'Sent'
         )
       `);
     }
@@ -100,29 +118,24 @@ const generateVendorLink = async (req, res) => {
     const linkToken = signVendorLinkToken({
       requestId: travelRequest.request_id,
       vendorId: vendor.id,
-      vendorCode: vendor.vendor_code
+      vendorCode: vendor.vendor_code,
+      service
     });
 
     const link = buildFrontendLink(`/vendor/quotation/${linkToken}`);
 
-    const quotationText =
-      `Hello ${vendor.vendor_name},\n\n` +
-      `Please submit your quotation for the trip from ${travelRequest.from_city} to ${travelRequest.to_city}.\n` +
-      `Use the secure link below (it expires in 48 hours):\n\n${link}\n\n` +
-      `This link is single-use and tied only to this request.`;
     const mailResult = await notifyVendorEmail({
       to: vendor.email_id,
-      subject: `Travel Desk — Quotation request for Request #${travelRequest.request_id}`,
-      text: quotationText,
-      html: buildEmailHtml({
-        preheader: `Quotation requested for Request #${travelRequest.request_id}`,
-        heading: 'Quotation Request',
-        bodyHtml:
-          `<p style="margin:0 0 12px;">Hello ${vendor.vendor_name},</p>` +
-          `<p style="margin:0 0 12px;">Please submit your quotation for the trip from <strong>${travelRequest.from_city}</strong> to <strong>${travelRequest.to_city}</strong>.</p>` +
-          `<p style="margin:0 0 12px;">Use the button below — this secure link expires in 48 hours and is single-use, tied only to this request.</p>`,
-        cta: { label: 'Submit Quotation', url: link }
-      })
+      template: 'vendor_quotation_request',
+      vars: {
+        vendorName: vendor.vendor_name,
+        requestId: travelRequest.request_id,
+        service: service || '',
+        fromCity: travelRequest.from_city,
+        toCity: travelRequest.to_city,
+        travelDateText: travelRequest.departure_datetime ? ` on ${formatDate(travelRequest.departure_datetime)}` : '',
+        quotationLink: link
+      }
     });
 
     return res.status(200).json({
@@ -185,9 +198,9 @@ const verifyVendorLink = async (req, res) => {
 
     // Confirm the request + the quotation link between vendor and request
     // both still exist — this is what actually scopes the session.
+    // Only the ONE booking (service) this link was sent for.
     const linkLookup = pool.request();
-    linkLookup.input('requestId', sql.Int, decoded.requestId);
-    linkLookup.input('vendorCode', sql.NVarChar, decoded.vendorCode);
+    const linkWhere = scopeToBooking(linkLookup, decoded);
     const linkResult = await linkLookup.query(`
       SELECT TOP 1
         q.quote_id, q.quote_status, q.quotation_number, q.service_type, q.travel_type,
@@ -195,7 +208,8 @@ const verifyVendorLink = async (req, res) => {
         r.request_id, r.from_city, r.to_city, r.trip_mode, r.departure_datetime, r.booking_status
       FROM tbl_quotations q
       INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
-      WHERE q.request_id = @requestId AND q.vendor_code = @vendorCode
+      WHERE ${linkWhere}
+      ORDER BY q.quote_id DESC
     `);
 
     if (linkResult.recordset.length === 0) {
@@ -210,7 +224,9 @@ const verifyVendorLink = async (req, res) => {
     const sessionToken = signVendorSessionToken({
       requestId: decoded.requestId,
       vendorId: decoded.vendorId,
-      vendorCode: decoded.vendorCode
+      vendorCode: decoded.vendorCode,
+      // Old links (no service) get scoped to the row found above.
+      service: decoded.service || service
     });
 
     return res.status(200).json({
@@ -258,6 +274,7 @@ const verifyVendorLink = async (req, res) => {
  */
 const submitQuotation = async (req, res) => {
   const { vendorCode, requestId } = req.vendorSession;
+  const session = req.vendorSession;
   // Only the vendor's own quote fields are read from the body. From / To /
   // Travel Date / Travel Type always come from the traveler's request —
   // anything posted for them is ignored. (Distance is no longer asked for.)
@@ -273,21 +290,24 @@ const submitQuotation = async (req, res) => {
 
   try {
     const pool = await connectDB();
-    const quoteRow = await pool.request()
-      .input('requestId', sql.Int, requestId)
-      .input('vendorCode', sql.NVarChar, vendorCode)
-      .query(`
-        SELECT TOP 1 COALESCE(q.service_type, q.travel_type, r.trip_mode) AS service
+    const quoteRowRequest = pool.request();
+    const quoteRowWhere = scopeToBooking(quoteRowRequest, session);
+    const quoteRow = await quoteRowRequest.query(`
+        SELECT TOP 1 q.quote_id, ${QUOTE_SERVICE_SQL} AS service
         FROM tbl_quotations q
         INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
-        WHERE q.request_id = @requestId AND q.vendor_code = @vendorCode
+        WHERE ${quoteRowWhere}
+        ORDER BY q.quote_id DESC
       `);
-    const service = quoteRow.recordset[0]?.service || null;
+    if (quoteRow.recordset.length === 0) {
+      return res.status(404).json({ message: 'No quotation record found for this vendor session.' });
+    }
+    const quoteId = quoteRow.recordset[0].quote_id;
+    const service = quoteRow.recordset[0].service || null;
     const details = await loadQuoteRequestDetails(pool, requestId, service);
 
     const request = pool.request();
-    request.input('requestId', sql.Int, requestId);
-    request.input('vendorCode', sql.NVarChar, vendorCode);
+    request.input('quoteId', sql.Int, quoteId);
     request.input('quotationNumber', sql.NVarChar, quotationNumber || null);
     request.input('fromLocation', sql.NVarChar, details ? details.fromLocation : null);
     request.input('toLocation', sql.NVarChar, details ? details.toLocation : null);
@@ -309,7 +329,7 @@ const submitQuotation = async (req, res) => {
         quote_status = 'Submitted',
         submitted_at = GETUTCDATE()
       OUTPUT INSERTED.quote_id
-      WHERE request_id = @requestId AND vendor_code = @vendorCode
+      WHERE quote_id = @quoteId
         AND quote_status IN ('Sent', 'Submitted')
     `);
 
@@ -318,9 +338,8 @@ const submitQuotation = async (req, res) => {
       // for a policy deviation, or was rejected) the vendor can no
       // longer change the amount through their link.
       const current = await pool.request()
-        .input('requestId', sql.Int, requestId)
-        .input('vendorCode', sql.NVarChar, vendorCode)
-        .query('SELECT TOP 1 quote_status FROM tbl_quotations WHERE request_id = @requestId AND vendor_code = @vendorCode');
+        .input('quoteId', sql.Int, quoteId)
+        .query('SELECT TOP 1 quote_status FROM tbl_quotations WHERE quote_id = @quoteId');
       if (current.recordset.length === 0) {
         return res.status(404).json({ message: 'No quotation record found for this vendor session.' });
       }
@@ -338,7 +357,7 @@ const submitQuotation = async (req, res) => {
       for (const service of resolution.services) {
         if (!service.assignedHRAdminUserId || notifiedUserIds.has(service.assignedHRAdminUserId)) continue;
         notifiedUserIds.add(service.assignedHRAdminUserId);
-        const message = `Vendor ${vendorCode} submitted a quotation for Request #${requestId}.`;
+        const message = `Vendor ${vendorCode} submitted a ${service || ''} quotation for Request #${requestId}.`.replace('  ', ' ');
         // eslint-disable-next-line no-await-in-loop
         await notify(service.assignedHRAdminUserId, requestId, message);
       }
@@ -363,6 +382,7 @@ const submitQuotation = async (req, res) => {
  */
 const uploadTicketByVendor = async (req, res) => {
   const { vendorId, requestId } = req.vendorSession;
+  const session = req.vendorSession;
   const { pnrBookingId } = req.body || {};
 
   if (!req.file) {
@@ -371,19 +391,22 @@ const uploadTicketByVendor = async (req, res) => {
 
   try {
     const pool = await connectDB();
-    const quoteCheck = await pool.request()
-      .input('requestId', sql.Int, requestId)
-      .input('vendorId', sql.Int, vendorId)
-      .query(`
+    // Only once THIS booking's quotation is approved (Finalized) can the
+    // vendor upload its ticket / documents through the same link.
+    const quoteCheckRequest = pool.request();
+    const quoteCheckWhere = scopeToBooking(quoteCheckRequest, session);
+    const quoteCheck = await quoteCheckRequest.query(`
         SELECT q.quote_id, q.quote_status
         FROM tbl_quotations q
-        INNER JOIN tbl_vendors v ON v.vendor_code = q.vendor_code
-        WHERE q.request_id = @requestId AND v.id = @vendorId
+        INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
+        WHERE ${quoteCheckWhere}
+        ORDER BY CASE WHEN q.quote_status = 'Finalized' THEN 0 ELSE 1 END, q.quote_id DESC
       `);
 
     if (quoteCheck.recordset.length === 0 || quoteCheck.recordset[0].quote_status !== 'Finalized') {
-      return res.status(409).json({ message: 'Your quotation for this request has not been finalized yet.' });
+      return res.status(409).json({ message: 'Your quotation for this booking has not been approved yet.' });
     }
+    const finalizedQuoteId = quoteCheck.recordset[0].quote_id;
 
     const filePath = await writeTicketFileToDisk(requestId, req.file);
 
@@ -393,6 +416,7 @@ const uploadTicketByVendor = async (req, res) => {
       .input('filePath', sql.VarChar, filePath)
       .input('originalName', sql.VarChar, req.file.originalname || null)
       .input('pnrBookingId', sql.VarChar, pnrBookingId || null)
+      .input('finalizedQuoteId', sql.Int, finalizedQuoteId)
       .query(`
         INSERT INTO tbl_tickets (request_id, vendor_id, file_path, original_name, pnr_booking_id, service_type)
         OUTPUT INSERTED.ticket_id
@@ -402,9 +426,8 @@ const uploadTicketByVendor = async (req, res) => {
                              THEN CASE WHEN tr.flight_scope = 'International' THEN 'Flight-International' ELSE 'Flight-Domestic' END
                              ELSE COALESCE(q.service_type, tr.trip_mode) END
            FROM tbl_quotations q
-           INNER JOIN tbl_vendors v ON v.vendor_code = q.vendor_code
            INNER JOIN tbl_travel_requests tr ON tr.request_id = q.request_id
-           WHERE q.request_id = @requestId AND v.id = @vendorId))
+           WHERE q.quote_id = @finalizedQuoteId))
       `);
 
     await pool.request().input('requestId', sql.Int, requestId).query(`

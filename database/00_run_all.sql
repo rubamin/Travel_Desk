@@ -105,4 +105,6 @@
 :r scripts/033_leave_based_alternate.sql
 :r scripts/034_optional_employee_mobile.sql
 :r scripts/035_password_expiry_and_account_lockout.sql
+:r scripts/036_email_templates.sql
+:r scripts/037_workflow_rules_email_status.sql
 GO

@@ -4,6 +4,7 @@ import { FileText, Trash2, Upload } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import useFileInput from '../hooks/useFileInput';
+import FileUploadHelp from '../components/common/FileUploadHelp';
 import FileActions from '../components/common/FileActions';
 import { savedDocumentFileUrl } from '../utils/fileAccess';
 import MyLeavePanel from '../components/profile/MyLeavePanel';
@@ -287,6 +288,7 @@ const MyProfile = () => {
                   onRemoved={(removedType) => setDocuments((prev) => prev.filter((d) => d.document_type !== removedType))}
                 />
               ))}
+              <FileUploadHelp className="mt-2" />
             </div>
           </div>
         </div>

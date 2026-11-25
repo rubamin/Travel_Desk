@@ -1,7 +1,6 @@
 const { sql, connectDB } = require('../config/db');
-const { sendMail } = require('./mailer');
 const { getEmployeeProfileById } = require('./employeeProfile');
-const { buildEmailHtml, textToHtmlParagraphs } = require('./emailTemplate');
+const { sendTemplatedEmail } = require('./emailTemplates');
 const { sendPushToUser } = require('./webPush');
 
 const { buildFrontendLink } = require('./appUrl');
@@ -38,8 +37,9 @@ function attachSocketServer(socketIoInstance) {
  * been deleted; backend/utils/notifications.js (recordNotifications /
  * sendNotificationEmail) was already deprecated in favor of this file
  * and unimported, and has also been deleted. mailer.js is kept purely
- * as the SMTP transport this file (and notifyVendorEmail below) call
- * internally — nothing else should call it directly.
+ * as the SMTP transport, reached through utils/emailTemplates (the
+ * Main Admin's editable e-mail templates) — nothing else should call
+ * it directly.
  *
  * @param {number} userId - tbl_employees.id of the recipient
  * @param {number|null} requestId - tbl_travel_requests.request_id this
@@ -57,8 +57,12 @@ function attachSocketServer(socketIoInstance) {
  *   call after commit for the realtime push, same pattern already
  *   used for the Email side (see requestController.js:
  *   createTravelRequest).
+ * @param {{template: string, vars: Object}} [email] - send this e-mail
+ *   template instead of the general "Travel request notification" (the
+ *   reminders use their own). name / message / requestId / requestUrl
+ *   are filled in automatically.
  */
-async function notify(userId, requestId, message, channels = ['InApp', 'Email'], tx = null) {
+async function notify(userId, requestId, message, channels = ['InApp', 'Email'], tx = null, email = null) {
   if (!userId || !message) return;
 
   // `new sql.Request(tx)` is fine — that's explicitly bound to the
@@ -127,17 +131,19 @@ async function notify(userId, requestId, message, channels = ['InApp', 'Email'],
       const profile = await getEmployeeProfileById(pool, userId);
       if (profile?.official_email) {
         // Every status-transition/reminder email in the app goes through
-        // this one call site — see the module comment above — so
-        // building the branded HTML shell here is what makes every
-        // system email look consistent, instead of each one being
-        // sent as bare plain text.
-        const html = buildEmailHtml({
-          preheader: message,
-          heading: 'Travel Desk Notification',
-          bodyHtml: textToHtmlParagraphs(message),
-          cta: requestId ? { label: 'View Request', url: buildFrontendLink(`/requests/${requestId}`) } : undefined
+        // this one call site — see the module comment above. Its text is
+        // the "Travel request notification" template the Main Admin can
+        // edit (Email Templates); {{message}} is the event line.
+        await sendTemplatedEmail(email?.template || 'workflow_notification', {
+          to: profile.official_email,
+          vars: {
+            name: profile.employee_name,
+            message,
+            requestId: requestId || '',
+            requestUrl: requestId ? buildFrontendLink(`/requests/${requestId}`) : '',
+            ...(email?.vars || {})
+          }
         });
-        await sendMail({ to: profile.official_email, subject: 'Travel Desk Notification', text: message, html });
       }
     } catch (error) {
       console.error('NotificationService: email send failed (non-fatal):', error);
@@ -156,14 +162,15 @@ async function notify(userId, requestId, message, channels = ['InApp', 'Email'],
  * cases where the recipient is a vendor rather than an employee
  * (quotation-request links, and the finalized-quotation confirmation
  * — see hrVendorController.js / vendorAuthController.js).
+ * The text is the editable template `template` (utils/emailTemplates).
  *
- * @param {{to: string, subject: string, text?: string, html?: string}} params
+ * @param {{to: string, template: string, vars: Object}} params
  * @returns {Promise<{delivered: boolean, simulated: boolean}>}
  */
-async function notifyVendorEmail({ to, subject, text, html }) {
+async function notifyVendorEmail({ to, template, vars }) {
   if (!to) return { delivered: false, simulated: true };
   try {
-    return await sendMail({ to, subject, text, html });
+    return await sendTemplatedEmail(template, { to, vars });
   } catch (error) {
     console.error('NotificationService: vendor email send failed (non-fatal):', error);
     return { delivered: false, simulated: false };

@@ -10,8 +10,11 @@ const { resolveHRAdminsForRequest } = require('../utils/hrRouting');
 // runs once/day, a request that's still overdue tomorrow simply gets
 // reminded again tomorrow — unlike flightReminderJob's one-shot
 // ticket reminder, no "already reminded" tracking column is needed.
-const STALE_HOURS = Number(process.env.APPROVAL_REMINDER_STALE_HOURS) || 48;
-const CRON_SCHEDULE = process.env.APPROVAL_REMINDER_CRON_SCHEDULE || '0 8 * * *'; // 8am daily
+// (APPROVAL_REMINDER_STALE_HOURS / APPROVAL_REMINDER_CRON_SCHEDULE — read in
+// utils/reminderSchedule.js, which the Email Templates screen also uses.)
+const { approvalReminderSettings } = require('../utils/reminderSchedule');
+
+const { staleHours: STALE_HOURS, cron: CRON_SCHEDULE } = approvalReminderSettings(); // 48h, 8am daily
 
 /**
  * Reminds the pending approver on any request stuck at 'Pending Manager'
@@ -40,7 +43,10 @@ async function runApprovalReminderJob() {
         `Reminder: request #${row.request_id} from ${row.requester_code} has been awaiting your ` +
         `approval since ${formatDateTime(row.acted_at)}.`;
       // eslint-disable-next-line no-await-in-loop
-      await notify(row.approver_user_id, row.request_id, message, ['Email']);
+      await notify(row.approver_user_id, row.request_id, message, ['Email'], null, {
+        template: 'approval_reminder_approver',
+        vars: { requesterCode: row.requester_code, pendingSince: formatDateTime(row.acted_at), pendingHours: STALE_HOURS }
+      });
       managerReminderCount += 1;
     }
 
@@ -64,7 +70,10 @@ async function runApprovalReminderJob() {
         if (!service.assignedHRAdminUserId || notified.has(service.assignedHRAdminUserId)) continue;
         notified.add(service.assignedHRAdminUserId);
         // eslint-disable-next-line no-await-in-loop
-        await notify(service.assignedHRAdminUserId, row.request_id, message, ['Email']);
+        await notify(service.assignedHRAdminUserId, row.request_id, message, ['Email'], null, {
+          template: 'approval_reminder_hr',
+          vars: { requesterCode: row.requester_code, pendingSince: formatDateTime(row.acted_at), pendingHours: STALE_HOURS }
+        });
       }
       if (notified.size > 0) hrReminderCount += 1;
     }

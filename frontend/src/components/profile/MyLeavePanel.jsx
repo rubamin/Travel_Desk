@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import DateInput from '../common/DateInput';
 import { formatDateTime, isoDateToDisplay, todayIso } from '../../utils/dateFormat';
+import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
 const STATUS_BADGE = {
   'On leave now': 'bg-warning text-dark',
@@ -21,6 +22,7 @@ const emptyForm = { from_date: '', to_date: '', reason: '' };
  */
 const MyLeavePanel = () => {
   const [data, setData] = useState(null);
+  const cf = useColumnFilters();
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -132,9 +134,13 @@ const MyLeavePanel = () => {
                 <th>Came in while away</th>
                 <th></th>
               </tr>
+              <FilterRow columns={[{ key: 'from', placeholder: 'dd-mm-yyyy' }, { key: 'to', placeholder: 'dd-mm-yyyy' }, { key: 'days' }, { key: 'reason' }, { key: 'status', options: [...new Set((data?.leaves || []).map((lv) => lv.status))] }, null, null]} {...cf.rowProps} />
             </thead>
             <tbody>
-              {(data?.leaves || []).map((lv) => (
+              {filterRows(data?.leaves || [], cf.debounced, {
+                from: (lv) => isoDateToDisplay(lv.from_date), to: (lv) => isoDateToDisplay(lv.to_date),
+                days: (lv) => lv.days, reason: (lv) => lv.reason, status: (lv) => lv.status
+              }, ['status']).map((lv) => (
                 <React.Fragment key={lv.leave_id}>
                   <tr className={lv.is_cancelled ? 'text-muted' : ''}>
                     <td>{isoDateToDisplay(lv.from_date)}</td>

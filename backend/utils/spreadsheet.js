@@ -1,5 +1,14 @@
 const XLSX = require('xlsx');
 
+// The rows parsed from each uploaded file buffer, so the "not added rows"
+// Excel (utils/bulkIssueFile.js) can repeat the original columns.
+const parsedRowsByBuffer = new WeakMap();
+
+/** Rows parseRowsFromBuffer returned for this buffer (or null). */
+function getParsedRows(buffer) {
+  return (buffer && parsedRowsByBuffer.get(buffer)) || null;
+}
+
 /**
  * Header text -> comparison key. Case, spaces, underscores and
  * punctuation are all ignored, so "EmployeeCode", "employee_code",
@@ -78,6 +87,7 @@ function parseRowsFromBuffer(buffer, options = {}) {
     if (headerRow >= 0) {
       const rows = matrixToObjects(matrix, headerRow);
       rows.sheetName = sheetName;
+      parsedRowsByBuffer.set(buffer, rows);
       return rows;
     }
   }
@@ -127,4 +137,4 @@ function parseAmount(value) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-module.exports = { parseRowsFromBuffer, getCell, normalizeHeader, parseYesNo, parseAmount };
+module.exports = { parseRowsFromBuffer, getParsedRows, getCell, normalizeHeader, parseYesNo, parseAmount };

@@ -3,7 +3,6 @@ const { signVendorLinkToken } = require('../utils/jwt');
 const { notify, notifyVendorEmail } = require('../utils/notificationService');
 const { assertHRAdminHandlesRequest, assertCanViewQuotations } = require('../utils/hrAccess');
 const { writeAuditLog } = require('../utils/auditLog');
-const { buildEmailHtml } = require('../utils/emailTemplate');
 
 const { buildFrontendLink } = require('../utils/appUrl');
 const { computeQuoteCap, rupees } = require('../utils/policyCaps');
@@ -158,10 +157,18 @@ const sendToVendors = async (req, res) => {
       }
 
       // eslint-disable-next-line no-await-in-loop
+      // One quotation row per vendor PER BOOKING: a vendor quoting for the
+      // Train and the Hotel of the same request gets two rows / two links.
       const existingQuote = await pool.request()
         .input('requestId', sql.Int, id)
         .input('vendorCode', sql.NVarChar, vendor.vendor_code)
-        .query('SELECT quote_id FROM tbl_quotations WHERE request_id = @requestId AND vendor_code = @vendorCode');
+        .input('service', sql.VarChar, service)
+        .query(`
+          SELECT q.quote_id FROM tbl_quotations q
+          INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
+          WHERE q.request_id = @requestId AND q.vendor_code = @vendorCode
+            AND COALESCE(q.service_type, q.travel_type, r.trip_mode) = @service
+        `);
 
       if (existingQuote.recordset.length === 0) {
         // eslint-disable-next-line no-await-in-loop
@@ -180,30 +187,22 @@ const sendToVendors = async (req, res) => {
           `);
       }
 
-      const linkToken = signVendorLinkToken({ requestId: Number(id), vendorId: vendor.id, vendorCode: vendor.vendor_code });
+      const linkToken = signVendorLinkToken({ requestId: Number(id), vendorId: vendor.id, vendorCode: vendor.vendor_code, service });
       const link = buildFrontendLink(`/vendor/quotation/${linkToken}`);
 
       // eslint-disable-next-line no-await-in-loop
-      const quotationText =
-        `Hello ${vendor.vendor_name},\n\n` +
-        `Please submit your ${service === 'Hotel' ? 'hotel ' : ''}quotation for the trip from ${travelRequest.from_city} to ${travelRequest.to_city}${travelDateText}.\n` +
-        `Quote the Total Amount (including GST + Services).\n` +
-        `Use the secure link below (it expires in 48 hours):\n\n${link}\n\n` +
-        `This link is single-use and tied only to this request.`;
       const mailResult = await notifyVendorEmail({
         to: vendor.email_id,
-        subject: `Travel Desk — Quotation request for Request #${id}`,
-        text: quotationText,
-        html: buildEmailHtml({
-          preheader: `Quotation requested for Request #${id}`,
-          heading: 'Quotation Request',
-          bodyHtml:
-            `<p style="margin:0 0 12px;">Hello ${vendor.vendor_name},</p>` +
-            `<p style="margin:0 0 12px;">Please submit your ${service === 'Hotel' ? 'hotel ' : ''}quotation for the trip from <strong>${travelRequest.from_city}</strong> to <strong>${travelRequest.to_city}</strong>${travelDateText}.</p>` +
-            `<p style="margin:0 0 12px;">Quote the <strong>Total Amount (including GST + Services)</strong>.</p>` +
-            `<p style="margin:0 0 12px;">Use the button below — this secure link expires in 48 hours and is single-use, tied only to this request.</p>`,
-          cta: { label: 'Submit Quotation', url: link }
-        })
+        template: 'vendor_quotation_request',
+        vars: {
+          vendorName: vendor.vendor_name,
+          requestId: id,
+          service,
+          fromCity: travelRequest.from_city,
+          toCity: travelRequest.to_city,
+          travelDateText,
+          quotationLink: link
+        }
       });
 
       results.push({ vendorId, vendorName: vendor.vendor_name, status: 'sent', emailed: mailResult.delivered, link });
@@ -447,24 +446,15 @@ async function completeFinalization(pool, requestId, quote, service, actingUserI
     // BRD §10: notify the winning vendor once their quotation is
     // finalized — vendor emails always go through
     // notificationService.js's notifyVendorEmail.
-    const finalizedText =
-      `Hello ${quote.vendor_name},\n\n` +
-      `Your quotation (${quote.quotation_number || quote.quote_id}) for Request #${requestId} has been finalized ` +
-      `at an amount of Rs. ${quote.amount_gst_inclusive}.\n\n` +
-      `Please proceed with the booking and upload the ticket/confirmation using the same link sent earlier.`;
     await notifyVendorEmail({
       to: quote.email_id,
-      subject: `Travel Desk — Your quotation for Request #${requestId} has been confirmed`,
-      text: finalizedText,
-      html: buildEmailHtml({
-        preheader: `Your quotation for Request #${requestId} has been finalized`,
-        heading: 'Quotation Confirmed',
-        bodyHtml:
-          `<p style="margin:0 0 12px;">Hello ${quote.vendor_name},</p>` +
-          `<p style="margin:0 0 12px;">Your quotation (<strong>${quote.quotation_number || quote.quote_id}</strong>) for Request #${requestId} has been finalized ` +
-          `at an amount of <strong>Rs. ${quote.amount_gst_inclusive}</strong>.</p>` +
-          `<p style="margin:0 0 12px;">Please proceed with the booking and upload the ticket/confirmation using the same link sent earlier.</p>`
-      })
+      template: 'vendor_quotation_finalized',
+      vars: {
+        vendorName: quote.vendor_name,
+        requestId,
+        quotationNumber: quote.quotation_number || quote.quote_id,
+        amount: quote.amount_gst_inclusive
+      }
     });
   }
 

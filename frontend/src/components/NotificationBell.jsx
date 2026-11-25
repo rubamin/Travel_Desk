@@ -219,6 +219,7 @@ const NotificationBell = () => {
     <div className="position-relative" ref={containerRef}>
       <button
         className="btn btn-outline-light btn-sm position-relative"
+        aria-label="Notifications"
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
       >

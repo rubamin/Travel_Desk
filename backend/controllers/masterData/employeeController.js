@@ -1,8 +1,9 @@
 const { sql, connectDB } = require('../../config/db');
+const { columnFilterSql } = require('../../utils/columnFilters');
 const { listProfitCenters, findProfitCenter, notInOrgMasterMessage } = require('../../utils/orgLookup');
 const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
-const { LOGIN_ROLES } = require('../../utils/rbac');
+const { LOGIN_ROLES, ROLE_LABELS, parseRoleInput, assignableRoles } = require('../../utils/rbac');
 const { normalizeMobile } = require('../../utils/phone');
 const { parseDateOfBirth, ageSql } = require('../../utils/age');
 const { recordAudit } = require('../../utils/auditLog');
@@ -35,27 +36,49 @@ const REQUIRED_FIELDS = [
  * GET /api/admin/employees
  * Server-side paginated + searchable list.
  */
+// Column filters of the Employee Master table (utils/columnFilters.js).
+const EMPLOYEE_FILTER_COLUMNS = {
+  code: 'e.employee_code',
+  name: 'e.employee_name',
+  email: "COALESCE(e.official_email, '') + ' ' + COALESCE(e.mobile_number, '')",
+  role: { sql: 'e.role', exact: true },
+  dob: 'CONVERT(VARCHAR(10), e.date_of_birth, 105)',
+  manager: "COALESCE(rm.employee_name, '') + ' ' + COALESCE(rm.employee_code, '')",
+  business_head: "COALESCE(bh.employee_name, '') + ' ' + COALESCE(bh.employee_code, '')"
+};
+const EMPLOYEE_FILTER_JOINS = `
+  LEFT JOIN tbl_employees rm ON rm.id = e.reporting_manager_id
+  LEFT JOIN tbl_employees bh ON bh.id = e.business_head_id`;
+
 const listEmployees = async (req, res) => {
   try {
     const pool = await connectDB();    const { page, pageSize, offset } = parsePagination(req.query);
     const search = (req.query.search || '').trim();
     const searchLike = `%${search}%`;
-    // ?status=active | inactive (anything else = all)
+    // ?status=active | inactive | locked (anything else = all)
     const status = String(req.query.status || '').toLowerCase();
-    const statusSql = status === 'active' ? ' AND e.is_active = 1' : status === 'inactive' ? ' AND e.is_active = 0' : '';
+    const STATUS_SQL = {
+      active: ' AND e.is_active = 1',
+      inactive: ' AND e.is_active = 0',
+      locked: ' AND e.locked_until > SYSUTCDATETIME()'
+    };
+    const statusSql = STATUS_SQL[status] || '';
 
     const countRequest = pool.request();
     countRequest.input('searchLike', sql.NVarChar, searchLike);
+    const countFilters = columnFilterSql(countRequest, req.query, EMPLOYEE_FILTER_COLUMNS);
     const countResult = await countRequest.query(`
       SELECT COUNT(*) AS totalCount
       FROM tbl_employees e
-      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}
+      ${EMPLOYEE_FILTER_JOINS}
+      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}${countFilters}
     `);
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
     listRequest.input('offset', sql.Int, offset);
     listRequest.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequest, req.query, EMPLOYEE_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
       SELECT
         e.id, e.employee_code, e.employee_name, e.official_email, e.mobile_number,
@@ -73,7 +96,7 @@ const listEmployees = async (req, res) => {
       FROM tbl_employees e
       LEFT JOIN tbl_employees rm ON rm.id = e.reporting_manager_id
       LEFT JOIN tbl_employees bh ON bh.id = e.business_head_id
-      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}
+      WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}${listFilters}
       ORDER BY e.id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);
@@ -175,6 +198,28 @@ async function validateBusinessHead(businessHeadId, selfId = null) {
 }
 
 /**
+ * Business Head found automatically: going up the Reporting Manager chain
+ * from `managerId`, the first active employee with the Business Head
+ * role (null when there is none). `selfId` stops a loop back to the
+ * employee themself.
+ */
+async function findBusinessHeadInChain(pool, managerId, selfId = null) {
+  const seen = new Set(selfId ? [Number(selfId)] : []);
+  let id = Number(managerId) || null;
+  while (id && !seen.has(id) && seen.size < 50) {
+    seen.add(id);
+    // eslint-disable-next-line no-await-in-loop
+    const person = (await pool.request().input('id', sql.Int, id).query(
+      'SELECT id, role, is_active, reporting_manager_id FROM tbl_employees WHERE id = @id'
+    )).recordset[0];
+    if (!person) return null;
+    if (person.role === 'BusinessHead' && person.is_active) return person.id;
+    id = person.reporting_manager_id;
+  }
+  return null;
+}
+
+/**
  * POST /api/admin/employees
  */
 const createEmployee = async (req, res) => {
@@ -202,6 +247,8 @@ const createEmployee = async (req, res) => {
   } = req.body;
 
   try {
+    // Business Head left blank: found from the Reporting Manager chain.
+    const businessHeadId = business_head_id || await findBusinessHeadInChain(await connectDB(), reporting_manager_id);
     const tempPassword = generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
@@ -218,7 +265,7 @@ const createEmployee = async (req, res) => {
       request.input('company_code', sql.NVarChar, company_code);
       request.input('plant_location', sql.NVarChar, plant_location);
       request.input('reporting_manager_id', sql.Int, reporting_manager_id || null);
-      request.input('business_head_id', sql.Int, business_head_id || null);
+      request.input('business_head_id', sql.Int, businessHeadId || null);
       request.input('role', sql.NVarChar, role || 'Employee');
       request.input('password', sql.VarChar, passwordHash);
       request.input('date_of_birth', sql.Date, dob.value);
@@ -267,8 +314,8 @@ const createEmployee = async (req, res) => {
 
 /**
  * POST /api/admin/employees/:id/unlock
- * Lifts the lock set after too many wrong passwords, before its
- * 30 minutes are up, and resets the wrong-password counter.
+ * Lifts the lock set after MAX_FAILED_LOGINS wrong passwords straight
+ * away (before its LOCKOUT_MINUTES are up) and resets the counter.
  */
 const unlockAccount = async (req, res) => {
   try {
@@ -383,7 +430,9 @@ const updateEmployee = async (req, res) => {
     request.input('company_code', sql.NVarChar, company_code);
     request.input('plant_location', sql.NVarChar, plant_location);
     request.input('reporting_manager_id', sql.Int, reporting_manager_id || null);
-    request.input('business_head_id', sql.Int, business_head_id || null);
+    // Business Head left blank: found from the Reporting Manager chain.
+    request.input('business_head_id', sql.Int, business_head_id
+      || await findBusinessHeadInChain(pool, reporting_manager_id, id));
     request.input('role', sql.NVarChar, role || 'Employee');
     request.input('frequent_flyer_number', sql.NVarChar, frequent_flyer_number || null);
     request.input('passport_number', sql.NVarChar, passport_number || null);
@@ -534,7 +583,10 @@ const bulkUploadEmployees = async (req, res) => {
     const reportingManagerRef = getCell(row, ['ReportingManagerCode', 'Reporting Manager', 'ReportingManager']);
     // (A "Division Head / HOD" column, if present, is ignored — there is no HOD.)
     const businessHeadRef = getCell(row, ['BusinessHeadCode', 'Business Head', 'BusinessHead']);
-    const role = getCell(row, 'Role') || 'Employee';
+    // Role: the code or its display name ("Business Head", "Admin / HR"...).
+    // Blank = an existing employee keeps their role; a new one gets Employee.
+    const roleText = getCell(row, 'Role');
+    const role = roleText ? parseRoleInput(roleText) : null;
     // Optional. Blank keeps whatever DOB the employee already has.
     const dobRaw = getCell(row, ['DateOfBirth', 'Date of Birth', 'DOB', 'Birth Date']);
 
@@ -573,8 +625,9 @@ const bulkUploadEmployees = async (req, res) => {
       return;
     }
 
-    if (!LOGIN_ROLES.includes(role)) {
-      report.push({ row: rowNumber, code: employeeCode, employeeCode, status: 'error', message: `Invalid Role "${role}". Allowed: ${LOGIN_ROLES.join(', ')}` });
+    if (roleText && (!role || !LOGIN_ROLES.includes(role))) {
+      const allowed = assignableRoles().map((code) => ROLE_LABELS[code]).join(', ');
+      report.push({ row: rowNumber, code: employeeCode, employeeCode, status: 'error', message: `Invalid Role "${roleText}". Allowed: ${allowed}` });
       return;
     }
 
@@ -659,7 +712,7 @@ const bulkUploadEmployees = async (req, res) => {
           SET employee_name = @employee_name, official_email = @official_email,
               mobile_number = COALESCE(@mobile_number, mobile_number), designation = @designation, grade = @grade,
               department = @department, profit_center = @profit_center, company_code = @company_code,
-              plant_location = @plant_location, role = @role,
+              plant_location = @plant_location, role = COALESCE(@role, role),
               date_of_birth = COALESCE(@date_of_birth, date_of_birth)
           WHERE employee_code = @employee_code
         `);
@@ -678,7 +731,7 @@ const bulkUploadEmployees = async (req, res) => {
           )
           VALUES (
             @employee_code, @employee_name, @official_email, @mobile_number, @designation,
-            @grade, @department, @profit_center, @company_code, @plant_location, @role, @password,
+            @grade, @department, @profit_center, @company_code, @plant_location, COALESCE(@role, 'Employee'), @password,
             1, SYSUTCDATETIME(), @date_of_birth, 0
           )
         `);
@@ -709,18 +762,22 @@ const bulkUploadEmployees = async (req, res) => {
       if (!result.id) return result;
       const person = directory.find((e) => e.id === result.id);
       if (person && person.role !== 'BusinessHead') {
-        return { id: null, warning: `Business Head "${ref}" (${person.employee_name}) does not have the Business Head role — left blank.` };
+        return { id: null, warning: `Business Head "${ref}" (${person.employee_name}) does not have the Business Head role — set their Role to Business Head; found from the reporting chain instead.` };
       }
       return result;
     };
 
+    // Pass 1: Reporting Manager (code or name). A Business Head column is
+    // only used when an old file still has it filled in.
+    const explicitBh = new Set();
     for (const row of validRows) {
       const rm = resolveManager(row.reportingManagerRef, 'Reporting Manager', row.employeeCode);
-      const bh = resolveBusinessHead(row.businessHeadRef, row.employeeCode);
+      const bh = row.businessHeadRef ? resolveBusinessHead(row.businessHeadRef, row.employeeCode) : null;
+      if (bh?.id) explicitBh.add(row.employeeCode);
       const request = new sql.Request(transaction);
       request.input('employee_code', sql.VarChar, row.employeeCode);
       request.input('reporting_manager_id', sql.Int, rm.id);
-      request.input('business_head_id', sql.Int, bh.id);
+      request.input('business_head_id', sql.Int, bh?.id || null);
       // eslint-disable-next-line no-await-in-loop
       await request.query(`
         UPDATE tbl_employees
@@ -728,7 +785,40 @@ const bulkUploadEmployees = async (req, res) => {
         WHERE employee_code = @employee_code
       `);
       const messages = rowMessages.get(row.employeeCode);
-      [rm, bh].forEach((m) => { if (m.warning) messages.push(`Warning: ${m.warning}`); });
+      [rm, bh].forEach((m) => { if (m?.warning) messages.push(`Warning: ${m.warning}`); });
+    }
+
+    // Pass 2: Business Head found automatically = going up the Reporting
+    // Manager chain, the first active person with the Business Head role
+    // (after pass 1, so managers and roles from this same file count).
+    const chain = (await new sql.Request(transaction).query(
+      'SELECT id, employee_code, employee_name, role, is_active, reporting_manager_id FROM tbl_employees'
+    )).recordset;
+    const byId = new Map(chain.map((e) => [e.id, e]));
+    const findBusinessHead = (employeeId) => {
+      const seen = new Set([employeeId]);
+      let current = byId.get(byId.get(employeeId)?.reporting_manager_id);
+      while (current && !seen.has(current.id)) {
+        if (current.role === 'BusinessHead' && (current.is_active || fileCodes.has(String(current.employee_code)))) return current;
+        seen.add(current.id);
+        current = byId.get(current.reporting_manager_id);
+      }
+      return null;
+    };
+    for (const row of validRows) {
+      const messages = rowMessages.get(row.employeeCode);
+      if (!explicitBh.has(row.employeeCode)) {
+        const self = chain.find((e) => String(e.employee_code) === String(row.employeeCode));
+        const head = self ? findBusinessHead(self.id) : null;
+        // eslint-disable-next-line no-await-in-loop
+        await new sql.Request(transaction)
+          .input('employee_code', sql.VarChar, row.employeeCode)
+          .input('business_head_id', sql.Int, head ? head.id : null)
+          .query('UPDATE tbl_employees SET business_head_id = @business_head_id WHERE employee_code = @employee_code');
+        messages.push(head
+          ? `Business Head: ${head.employee_name} (from the reporting chain).`
+          : 'No Business Head found up the reporting chain - left blank.');
+      }
       report.push({
         row: row.rowNumber,
         code: row.employeeCode,
@@ -873,6 +963,14 @@ function resolveEmployeeRef(directory, ref) {
 
   const byCode = directory.find((e) => String(e.employee_code).toLowerCase() === value.toLowerCase());
   if (byCode) return { id: byCode.id, code: byCode.employee_code };
+
+  // "Payal Chokshi (EMP1002)" — the template's drop-down: use the code.
+  const bracketCode = /\(([^()]+)\)\s*$/.exec(value);
+  if (bracketCode) {
+    const code = bracketCode[1].trim().toLowerCase();
+    const byBracket = directory.find((e) => String(e.employee_code).toLowerCase() === code);
+    if (byBracket) return { id: byBracket.id, code: byBracket.employee_code };
+  }
 
   const wanted = nameTokens(value);
   if (wanted.length === 0) return { warning: `"${value}" not found` };

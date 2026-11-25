@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import BulkUploadPanel from './BulkUploadPanel';
+import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
 /**
  * Grade Mapping: Employee Master grade (e.g. "901-901") -> policy grade
@@ -10,6 +11,7 @@ import BulkUploadPanel from './BulkUploadPanel';
 const GradeMappingPanel = ({ policyGrades = [] }) => {
   const [rows, setRows] = useState([]);
   const [unmapped, setUnmapped] = useState([]);
+  const cf = useColumnFilters();
   const [form, setForm] = useState({ employee_grade: '', policy_grade: '', remarks: '' });
   const [message, setMessage] = useState('');
 
@@ -75,6 +77,7 @@ const GradeMappingPanel = ({ policyGrades = [] }) => {
       )}
 
       <BulkUploadPanel
+        templateName="gradeMapping"
         title="Upload Grade Mapping"
         expectedColumns="Employee Grade, Policy Grade, Remarks"
         hint="Rows with a blank Policy Grade are skipped. The full master workbook can be uploaded as-is."
@@ -116,9 +119,13 @@ const GradeMappingPanel = ({ policyGrades = [] }) => {
             <table className="table table-hover align-middle mb-0">
               <thead>
                 <tr><th>Employee Grade</th><th>Policy Grade</th><th>Employees</th><th>Remarks</th><th></th></tr>
+                <FilterRow columns={[{ key: 'employee_grade' }, { key: 'policy_grade' }, { key: 'employees' }, { key: 'remarks' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {filterRows(rows, cf.debounced, {
+                  employee_grade: (r) => r.employee_grade, policy_grade: (r) => r.policy_grade,
+                  employees: (r) => r.employee_count, remarks: (r) => r.remarks
+                }).map((row) => (
                   <tr key={row.mapping_id}>
                     <td>{row.employee_grade}</td>
                     <td>{row.policy_grade}</td>

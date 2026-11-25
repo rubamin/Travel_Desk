@@ -1,6 +1,7 @@
 const express = require('express');
 const {
-  listWorkflows, updateWorkflows, previewForBooking, businessHeadsForGroup
+  listWorkflows, updateWorkflows, previewForBooking, businessHeadsForGroup,
+  listRules, createRule, updateRule, setRuleActive, deleteRule
 } = require('../controllers/workflowController');
 const { authenticate, authorize } = require('../middleware/authMiddleware');
 const { ROLES } = require('../utils/rbac');
@@ -17,5 +18,13 @@ router.get('/business-heads', businessHeadsForGroup);
 // Main Admin sets the workflows.
 router.get('/', authorize(ROLES.MAIN_ADMIN), listWorkflows);
 router.put('/', authorize(ROLES.MAIN_ADMIN), updateWorkflows);
+
+// Special workflows: a different workflow for a specific user / post /
+// department / role (most specific wins); everyone else stays on the normal one.
+router.get('/rules', authorize(ROLES.MAIN_ADMIN), listRules);
+router.post('/rules', authorize(ROLES.MAIN_ADMIN), createRule);
+router.put('/rules/:id', authorize(ROLES.MAIN_ADMIN), updateRule);
+router.put('/rules/:id/active', authorize(ROLES.MAIN_ADMIN), setRuleActive);
+router.delete('/rules/:id', authorize(ROLES.MAIN_ADMIN), deleteRule);
 
 module.exports = router;

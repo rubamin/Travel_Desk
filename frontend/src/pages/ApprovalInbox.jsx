@@ -4,6 +4,8 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/requests/StatusBadge';
 import { modeText, routeText } from '../utils/requestRoute';
+import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
+import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
 import QuotationDeviationPanel from '../components/requests/QuotationDeviationPanel';
 import TicketDeviationPanel from '../components/requests/TicketDeviationPanel';
 
@@ -28,6 +30,7 @@ const ApprovalInbox = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const cf = useColumnFilters();
 
   const fetchPendingRequests = async () => {
     setLoading(true);
@@ -47,11 +50,19 @@ const ApprovalInbox = () => {
     fetchPendingRequests();
   }, []);
 
-  const filteredRequests = requests.filter((r) => {
+  const searched = requests.filter((r) => {
     if (!search.trim()) return true;
     const haystack = `${r.request_id} ${r.requester_name || ''} ${r.requester_code} ${routeText(r)}`.toLowerCase();
     return haystack.includes(search.trim().toLowerCase());
   });
+  const filteredRequests = filterRows(searched, cf.debounced, {
+    request_id: (r) => `#${r.request_id}`,
+    employee: (r) => `${r.requester_name || ''} ${r.requester_code || ''}`,
+    trip: (r) => `${modeText(r)} ${r.trip_type || ''}`,
+    route: routeText,
+    status: (r) => r.status,
+    policy: (r) => [r.policy_deviation && 'Deviation', r.booking_deviation_status && 'Booking Above Policy', r.is_over_budget && 'High Budget'].filter(Boolean).join(' ') || 'None'
+  }, ['status']);
 
   // What this reviewer's actual next action on a given row is called,
   // purely for a friendlier label — the real decision UI lives on the
@@ -106,6 +117,12 @@ const ApprovalInbox = () => {
                 <th>Policy</th>
                 <th className="text-end">Action</th>
               </tr>
+              <FilterRow
+                columns={[{ key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'trip' }, { key: 'route' },
+                  { key: 'status', options: REQUEST_STATUSES.map((s) => ({ value: s, label: statusLabel(s) })) },
+                  { key: 'policy', placeholder: 'Deviation…' }, null]}
+                {...cf.rowProps}
+              />
             </thead>
             <tbody>
               {loading ? (

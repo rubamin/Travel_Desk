@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
+import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
 import Pagination from '../../components/admin/Pagination';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import DateInput from '../../components/common/DateInput';
@@ -21,6 +22,9 @@ const emptyForm = {
 const VendorMaster = () => {
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
@@ -32,7 +36,7 @@ const VendorMaster = () => {
   const loadVendors = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/admin/vendors', { params: { page, pageSize: 10, search } });
+      const response = await api.get('/admin/vendors', { params: { page, pageSize: 10, search, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
@@ -40,7 +44,7 @@ const VendorMaster = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search]);
+  }, [page, search, cf.params]);
 
   useEffect(() => { loadVendors(); }, [loadVendors]);
 
@@ -133,6 +137,7 @@ const VendorMaster = () => {
       {message && <div className="alert alert-info">{message}</div>}
 
       <BulkUploadPanel
+        templateName="vendors"
         expectedColumns="VendorCode, VendorName, VendorType (e.g. Flight,Hotel), ContactPerson, Email, Mobile, IsActive (Y/N), ActiveStartDate, ActiveEndDate"
         onUpload={async (file) => {
           const formData = new FormData();
@@ -244,6 +249,7 @@ const VendorMaster = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
+                <FilterRow columns={[{ key: 'code' }, { key: 'name' }, { key: 'type', options: ['Flight', 'Train', 'Hotel', 'Car'] }, { key: 'contact' }, { key: 'email' }, { key: 'mobile' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row) => (

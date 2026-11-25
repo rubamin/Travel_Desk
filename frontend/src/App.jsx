@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap/dist/js/bootstrap.bundle.min.js';
 import './theme.css';
@@ -40,17 +40,78 @@ import OrgMaster from './pages/admin/OrgMaster';
 import HotelBudgetPolicy from './pages/admin/HotelBudgetPolicy';
 import TravelPolicy from './pages/admin/TravelPolicy';
 import ApprovalWorkflow from './pages/admin/ApprovalWorkflow';
+import EmailTemplates from './pages/admin/EmailTemplates';
+import DataTools from './pages/admin/DataTools';
+
+const SIDEBAR_COLLAPSED_KEY = 'td_sidebar_collapsed';
+const MOBILE_QUERY = '(max-width: 767.98px)';
+
+const readCollapsed = () => {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch (err) {
+    return false;
+  }
+};
 
 // Shared chrome (navbar + sidebar) for every authenticated page.
 const AppLayout = ({ children }) => {
   const { user, role, logout } = useAuth();
+  const location = useLocation();
+  // Desktop: minimized (icons only) sidebar, remembered per browser.
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  // Phone / tablet: sidebar opened as a slide-in drawer.
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch (err) {
+      // storage blocked — the choice just isn't remembered
+    }
+  }, [collapsed]);
+
+  // Opening a page from the drawer closes it.
+  useEffect(() => { setMobileOpen(false); }, [location.pathname]);
+
+  // Esc closes the drawer.
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setMobileOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
+
+  // The navbar menu button: drawer on small screens, minimize on desktop.
+  const handleMenuClick = useCallback(() => {
+    if (window.matchMedia(MOBILE_QUERY).matches) {
+      setMobileOpen((prev) => !prev);
+    } else {
+      setCollapsed((prev) => !prev);
+    }
+  }, []);
 
   return (
-    <div className="min-vh-100 bg-light">
-      <Navbar userRole={role} employeeName={user?.employeeName} onLogout={logout} />
+    <div className="min-vh-100">
+      <Navbar
+        userRole={role}
+        employeeName={user?.employeeName}
+        onLogout={logout}
+        onMenuClick={handleMenuClick}
+        sidebarCollapsed={collapsed}
+      />
       <div className="d-flex">
-        <Sidebar userRole={role} />
-        <main className="flex-grow-1 td-main">{children}</main>
+        <Sidebar
+          userRole={role}
+          collapsed={collapsed}
+          mobileOpen={mobileOpen}
+          onCloseMobile={() => setMobileOpen(false)}
+          onToggleCollapse={() => setCollapsed((prev) => !prev)}
+        />
+        {/* key: replays the page-enter animation on each navigation */}
+        <main className="flex-grow-1 td-main">
+          <div key={location.pathname} className="td-page-enter">{children}</div>
+        </main>
       </div>
     </div>
   );
@@ -267,6 +328,26 @@ const App = () => {
             />
 
             {/* Main Admin master-data modules */}
+            <Route
+              path="/admin/data-tools"
+              element={
+                <ProtectedRoute allow={['MainAdmin']}>
+                  <AppLayout>
+                    <DataTools />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/email-templates"
+              element={
+                <ProtectedRoute allow={['MainAdmin']}>
+                  <AppLayout>
+                    <EmailTemplates />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/admin/employees"
               element={

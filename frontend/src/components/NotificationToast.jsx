@@ -103,7 +103,7 @@ const NotificationToast = () => {
         try {
           const nativeNotification = new Notification('Travel Desk', {
             body: notification.message,
-            icon: '/td-notification-icon.png'
+            icon: '/logomin-web.png'
           });
           nativeNotification.onclick = () => {
             window.focus();

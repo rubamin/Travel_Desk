@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import PasswordField from '../components/auth/PasswordField';
+import AuthBrand from '../components/auth/AuthBrand';
 
 const Login = () => {
   const navigate = useNavigate();
@@ -41,7 +42,7 @@ const Login = () => {
     <div className="auth-shell min-vh-100 d-flex align-items-center justify-content-center p-3">
       <div className="card auth-card shadow-lg border-0" style={{ width: '100%', maxWidth: '440px' }}>
         <div className="card-body p-4 p-md-5">
-          <div className="auth-brand-badge mb-3 mx-auto">TD</div>
+          <AuthBrand />
           <h2 className="fw-bold mb-2 text-center">Welcome Back</h2>
           <p className="text-muted text-center mb-4">Sign in to your Travel Desk account</p>
           {location.state?.from?.pathname ? (

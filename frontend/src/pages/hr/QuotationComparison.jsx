@@ -6,6 +6,7 @@ import { formatDate } from '../../utils/dateFormat';
 import QuoteRequestDetails, { quoteNumberLabel } from '../../components/quotations/QuoteRequestDetails';
 import { rupees } from '../../utils/currency';
 import useNoAccessRedirect from '../../hooks/useNoAccessRedirect';
+import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
 
 const STATUS_BADGE = {
   Sent: 'bg-secondary',
@@ -32,6 +33,7 @@ const QuotationComparison = () => {
   const canManage = role === 'HRAdmin' || role === 'MainAdmin';
 
   const [quotations, setQuotations] = useState([]);
+  const cf = useColumnFilters();
   const [services, setServices] = useState([]);
   const [caps, setCaps] = useState({});
   const [details, setDetails] = useState({});
@@ -217,9 +219,15 @@ const QuotationComparison = () => {
               <th>Status</th>
               {(canManage || canBhDecide) && <th></th>}
             </tr>
+            <FilterRow columns={[{ key: 'service', options: [...new Set(quotations.map((q) => q.service).filter(Boolean))] }, { key: 'vendor' }, { key: 'number' }, { key: 'route' }, { key: 'date', placeholder: 'dd-mm-yyyy' }, { key: 'no' }, { key: 'amount' }, { key: 'status', options: [...new Set(quotations.map((q) => q.quote_status).filter(Boolean))] }, ...((canManage || canBhDecide) ? [null] : [])]} {...cf.rowProps} />
           </thead>
           <tbody>
-            {quotations.map((q) => (
+            {filterRows(quotations, cf.debounced, {
+              service: (q) => q.service, vendor: (q) => `${q.vendor_name || ''} ${q.vendor_code || ''}`,
+              number: (q) => q.quotation_number, route: (q) => `${q.from_location} ${q.to_location}`,
+              date: (q) => formatDate(q.travel_date || details[q.service]?.travelDate), no: (q) => q.flight_train_car_no,
+              amount: (q) => q.amount_gst_inclusive, status: (q) => q.quote_status
+            }, ['service', 'status']).map((q) => (
               <tr key={q.quote_id} className={q.quote_status === 'Pending BH Approval' ? 'table-warning' : ''}>
                 <td><span className="badge bg-light text-dark border">{q.service}</span></td>
                 <td>{q.vendor_name || q.vendor_code} {q.is_hr_entered && <span className="badge bg-light text-dark border ms-1">Admin / HR-entered</span>}</td>

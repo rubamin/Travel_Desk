@@ -3,16 +3,53 @@ import { Link } from 'react-router-dom';
 import StatusBadge from './StatusBadge';
 import { formatDate, formatTime } from '../../utils/dateFormat';
 import { modeText, routeText } from '../../utils/requestRoute';
+import { REQUEST_STATUSES, statusLabel } from '../../utils/requestStatus';
+import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
+const tripDatesText = (row) => [
+  formatDate(row.trip_start_date || row.departure_datetime),
+  row.trip_end_date ? formatDate(row.trip_end_date) : ''
+].join(' ');
+
+// Text of each filterable column, for browser-side filtering.
+const GETTERS = {
+  request_id: (r) => `#${r.request_id}`,
+  requester: (r) => `${r.requester_name || ''} ${r.requester_code || ''}`,
+  booking_for: (r) => `${r.booking_for || ''} ${r.target_employee_name || ''} ${r.visitor_name || ''}`,
+  route: routeText,
+  mode: (r) => modeText(r),
+  trip_dates: tripDatesText,
+  profit_center: (r) => r.profit_center,
+  status: (r) => r.status
+};
 
 /**
  * `rows` follow the shape returned by GET /api/requests.
  * `compact` trims columns down for dashboard widgets.
+ * Column filters: pass `columnFilters` (useColumnFilters()) when the page
+ * sends them to the server (paged list); without it the table filters
+ * the rows it was given in the browser.
  */
-const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.' }) => {
-  if (!rows || rows.length === 0) {
+const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.', columnFilters = null }) => {
+  const own = useColumnFilters();
+  const cf = columnFilters || own;
+  const shown = columnFilters ? (rows || []) : filterRows(rows, own.debounced, GETTERS, ['status']);
+
+  if ((!rows || rows.length === 0) && !cf.active) {
     return <p className="text-muted text-center py-4 mb-0">{emptyMessage}</p>;
   }
+
+  const filterColumns = [
+    { key: 'request_id', placeholder: '#' },
+    { key: 'requester' },
+    ...(compact ? [] : [{ key: 'booking_for' }]),
+    { key: 'route' },
+    { key: 'mode' },
+    { key: 'trip_dates', placeholder: 'dd-mm-yyyy' },
+    ...(compact ? [] : [{ key: 'profit_center' }]),
+    { key: 'status', options: REQUEST_STATUSES.map((s) => ({ value: s, label: statusLabel(s) })) },
+    null
+  ];
 
   return (
     <div className="table-responsive">
@@ -29,9 +66,13 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
             <th>Status</th>
             <th></th>
           </tr>
+          <FilterRow columns={filterColumns} {...cf.rowProps} />
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {shown.length === 0 && (
+            <tr><td colSpan={filterColumns.length} className="text-center text-muted py-4">No request matches the filters.</td></tr>
+          )}
+          {shown.map((row) => (
             <tr key={row.request_id}>
               <td>#{row.request_id}</td>
               <td>{row.requester_name || row.requester_code}</td>

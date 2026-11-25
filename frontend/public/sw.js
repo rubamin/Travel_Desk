@@ -6,7 +6,7 @@
  * (Windows Action Center / macOS Notification Center).
  */
 
-const ICON = '/td-notification-icon.png';
+const ICON = '/logomin-web.png';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

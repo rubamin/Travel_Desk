@@ -1,4 +1,5 @@
 const { sql, connectDB } = require('../config/db');
+const { columnFilterSql } = require('../utils/columnFilters');
 const { canBookOnBehalf, GROUP_MAX_COMPANIONS } = require('../utils/rbac');
 const { isEditableStatus } = require('../utils/requestStatus');
 const { writeAuditLog } = require('../utils/auditLog');
@@ -226,6 +227,18 @@ const SEARCH_CLAUSE = `
 `;
 const STATUS_CLAUSE = "(@status = '' OR tr.status = @status)";
 
+// Column filters of the requests table (utils/columnFilters.js).
+const REQUEST_FILTER_COLUMNS = {
+  request_id: 'tr.request_id',
+  requester: "COALESCE(req.employee_name, '') + ' ' + tr.requester_code",
+  booking_for: "tr.booking_for + ' ' + COALESCE(tgt.employee_name, '') + ' ' + COALESCE(tr.visitor_name, '')",
+  route: "COALESCE(tr.from_city, '') + ' ' + COALESCE(tr.to_city, '')",
+  mode: "COALESCE(tr.trip_mode, '') + ' ' + COALESCE(tr.flight_scope, '')",
+  trip_dates: "CONVERT(VARCHAR(10), COALESCE(tr.trip_start_date, tr.departure_datetime), 105) + ' ' + CONVERT(VARCHAR(10), tr.trip_end_date, 105)",
+  profit_center: 'tr.profit_center',
+  status: { sql: 'tr.status', exact: true }
+};
+
 /**
  * GET /api/requests
  * Query params: scope (mine|pending|completed|omit for "all visible"),
@@ -241,23 +254,25 @@ const listRequests = async (req, res) => {
 
     const countRequest = pool.request();
     bindCommonParams(countRequest, { userId, employeeId, search: req.query.search, status: req.query.status });
+    const countFilters = columnFilterSql(countRequest, req.query, REQUEST_FILTER_COLUMNS);
     const countResult = await countRequest.query(`
       ${TRAVEL_REQUEST_CTE}
       SELECT COUNT(*) AS totalCount
       FROM tr_ext tr
       LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
       LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
-      WHERE ${whereClause} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}
+      WHERE ${whereClause} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}${countFilters}
     `);
 
     const listRequestSql = pool.request();
     bindCommonParams(listRequestSql, { userId, employeeId, search: req.query.search, status: req.query.status });
     listRequestSql.input('offset', sql.Int, offset);
     listRequestSql.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequestSql, req.query, REQUEST_FILTER_COLUMNS);
     const listResult = await listRequestSql.query(`
       ${TRAVEL_REQUEST_CTE}
       ${BASE_SELECT.replace('/*EXTRA_COLUMNS*/', role === 'HRAdmin' ? `, ${HR_SCOPE_COLUMNS}` : '')}
-      WHERE ${whereClause} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}
+      WHERE ${whereClause} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}${listFilters}
       ORDER BY tr.request_id DESC
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);

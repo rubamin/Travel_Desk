@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import PasswordField from '../../components/auth/PasswordField';
 import PasswordChecklist from '../../components/auth/PasswordChecklist';
 import { PASSWORD_EXPIRY_DAYS } from '../../utils/passwordRules';
+import AuthBrand from '../../components/auth/AuthBrand';
 
 const SESSION_EXPIRED_NOTICE = 'Your time to set a password ran out. Please sign in again with the password from the email.';
 
@@ -68,7 +69,7 @@ const SetPassword = () => {
     <div className="auth-shell min-vh-100 d-flex align-items-center justify-content-center p-3">
       <div className="card auth-card shadow-lg border-0" style={{ width: '100%', maxWidth: '460px' }}>
         <div className="card-body p-4 p-md-5">
-          <div className="auth-brand-badge mb-3 mx-auto">TD</div>
+          <AuthBrand />
           <h2 className="fw-bold mb-2 text-center">Set Your Password</h2>
           <p className="text-muted text-center mb-4">
             {user?.passwordExpired

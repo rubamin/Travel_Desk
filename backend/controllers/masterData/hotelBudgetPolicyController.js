@@ -1,4 +1,5 @@
 const { sql, connectDB } = require('../../config/db');
+const { columnFilterSql } = require('../../utils/columnFilters');
 const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell, parseYesNo, parseAmount } = require('../../utils/spreadsheet');
 const { normalizeCityClass } = require('../../utils/cityClass');
@@ -18,19 +19,34 @@ const SELECT_COLUMNS = `
   journey_allowance, at_actuals, remarks, is_active
 `;
 
+// Column filters of the Hotel Budget Policy table (utils/columnFilters.js).
+const HOTEL_FILTER_COLUMNS = {
+  grade: 'grade_or_designation',
+  city_class: { sql: 'city_tier', exact: true },
+  with_overnight: 'max_hotel_amount',
+  without_overnight: 'no_overnight_amount',
+  journey_allowance: 'journey_allowance',
+  remarks: 'remarks',
+  status: { sql: "CASE WHEN is_active = 0 THEN 'Inactive' ELSE 'Active' END", exact: true }
+};
+
 const listPolicies = async (req, res) => {
   try {
     const pool = await connectDB();
     const { page, pageSize, offset } = parsePagination(req.query);
 
-    const countResult = await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_hotel_budget_policy');
+    const countRequest = pool.request();
+    const countFilters = columnFilterSql(countRequest, req.query, HOTEL_FILTER_COLUMNS);
+    const countResult = await countRequest.query(`SELECT COUNT(*) AS totalCount FROM tbl_hotel_budget_policy WHERE 1 = 1${countFilters}`);
 
     const listRequest = pool.request();
     listRequest.input('offset', sql.Int, offset);
     listRequest.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequest, req.query, HOTEL_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
       SELECT ${SELECT_COLUMNS}
       FROM tbl_hotel_budget_policy
+      WHERE 1 = 1${listFilters}
       ORDER BY grade_or_designation, city_tier, policy_id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);

@@ -76,6 +76,9 @@ const WorkflowRoute = ({
               Decided automatically from everyone travelling — the senior-most Reporting Manager among the travelers, up to the Business Head.
             </div>
           )}
+          {preview.specialWorkflow && (
+            <div className="small"><span className="badge bg-info text-dark">Special workflow: {preview.specialWorkflow}</span></div>
+          )}
           {isGroup && preview.groupNote && (
             <div className="small text-warning">{preview.groupNote} The Business Head approves.</div>
           )}

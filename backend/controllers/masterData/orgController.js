@@ -1,9 +1,21 @@
 const { sql, connectDB } = require('../../config/db');
+const { columnFilterSql } = require('../../utils/columnFilters');
 const { normalizeProfitCenter } = require('../../utils/profitCenter');
 const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
 
 const REQUIRED_FIELDS = ['company_code', 'company_name', 'profit_center', 'plant_location', 'department', 'business_unit'];
+
+// Column filters of the Org Master table (utils/columnFilters.js).
+const ORG_FILTER_COLUMNS = {
+  company_code: 'company_code',
+  company_name: 'company_name',
+  profit_center: 'profit_center',
+  plant_location: 'plant_location',
+  department: 'department',
+  business_unit: 'business_unit',
+  division: 'division'
+};
 
 const listOrgs = async (req, res) => {
   try {
@@ -13,19 +25,21 @@ const listOrgs = async (req, res) => {
 
     const countRequest = pool.request();
     countRequest.input('searchLike', sql.NVarChar, searchLike);
+    const countFilters = columnFilterSql(countRequest, req.query, ORG_FILTER_COLUMNS);
     const countResult = await countRequest.query(`
       SELECT COUNT(*) AS totalCount FROM tbl_organization
-      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${countFilters}
     `);
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
     listRequest.input('offset', sql.Int, offset);
     listRequest.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequest, req.query, ORG_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
       SELECT id, company_code, company_name, profit_center, plant_location, department, business_unit, division
       FROM tbl_organization
-      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${listFilters}
       ORDER BY id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);

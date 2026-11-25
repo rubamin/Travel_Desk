@@ -1,4 +1,5 @@
 const multer = require('multer');
+const { attachIssueFile } = require('../utils/bulkIssueFile');
 
 // Bulk-upload endpoints only ever need the file in memory long enough to
 // parse it with xlsx — nothing is written to disk.
@@ -22,8 +23,10 @@ const upload = multer({
 });
 
 // Usage: router.post('/bulk-upload', uploadSingleFile('file'), controllerFn)
+// Every bulk-upload reply with a results table also gets `issueFile`: an
+// Excel of the rows that were NOT added, with the reason (utils/bulkIssueFile.js).
 function uploadSingleFile(fieldName = 'file') {
-  return upload.single(fieldName);
+  return [upload.single(fieldName), attachIssueFile];
 }
 
 // ---- Travel request attachments (Step 4: Aadhaar + pasted screenshots) ----
@@ -62,8 +65,20 @@ const uploadVisaDocuments = attachmentUpload.array('visaDocs', 10);
 // (Aadhaar / Passport / Other Govt ID), same mime/size rules.
 const uploadSavedDocument = attachmentUpload.single('document');
 
+// E-mail logo (Main Admin > Email Templates) — one small image, kept in the DB.
+const EMAIL_LOGO_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif']);
+const uploadEmailLogo = multer({
+  storage,
+  limits: { fileSize: 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (EMAIL_LOGO_MIME_TYPES.has(file.mimetype)) return cb(null, true);
+    return cb(new Error('The logo must be a PNG, JPG or GIF image.'));
+  }
+}).single('logo');
+
 module.exports = {
   uploadSingleFile,
+  uploadEmailLogo,
   uploadRequestAttachments,
   uploadTicketFile,
   uploadClaimBills,

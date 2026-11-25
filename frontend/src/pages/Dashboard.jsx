@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plane } from 'lucide-react';
 import api from '../services/api';
@@ -9,7 +10,9 @@ import RoleDashboardWidgets from '../components/dashboard/RoleDashboardWidgets';
 const ADMIN_CARDS = [
   { title: 'Employee Master', path: '/admin/employees', description: 'Manage the employee directory.', roles: ['MainAdmin'] },
   { title: 'Vendor Master', path: '/admin/vendors', description: 'Manage vendor accounts.', roles: ['MainAdmin'] },
-  { title: 'Admin / HR & Finance Mapping', path: '/admin/hr-admin-mapping', description: 'Map Admin / HR users to services and Finance users to profit centers — several at once.', roles: ['MainAdmin'] },
+  EXPENSE_MODULE_ENABLED
+    ? { title: 'Admin / HR & Finance Mapping', path: '/admin/hr-admin-mapping', description: 'Map Admin / HR users to services and Finance users to profit centers — several at once.', roles: ['MainAdmin'] }
+    : { title: 'Admin / HR Mapping', path: '/admin/hr-admin-mapping', description: 'Map Admin / HR users to services and profit centers — several at once.', roles: ['MainAdmin'] },
   { title: 'Org Master', path: '/admin/org', description: 'Manage company / profit center reference data.', roles: ['MainAdmin'] },
   { title: 'Hotel Budget Policy', path: '/admin/hotel-budget-policy', description: 'Set max hotel spend by grade and city tier.', roles: ['MainAdmin'] }
 ];

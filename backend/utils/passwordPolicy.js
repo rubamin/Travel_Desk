@@ -10,7 +10,7 @@ const {
 
 // Labels match the live checklist on the screen
 // (frontend/src/utils/passwordRules.js) word for word.
-const IDENTITY_RULE = 'Does not contain your name, email ID, employee code, mobile number or "Rubamin"';
+const IDENTITY_RULE = 'Does not contain your name, email ID, employee code or mobile number';
 
 const CHARACTER_RULES = [
   {
@@ -27,8 +27,8 @@ const CHARACTER_RULES = [
 /**
  * Parts of the account identifier, lower-cased, that a password must not
  * contain: name parts (user name), the email ID (part before "@"), the
- * employee code (login ID), the mobile number, plus the blocked words
- * ("rubamin").
+ * employee code (login ID), the mobile number, plus any blocked words
+ * (none at present).
  */
 function identityTokens({ name, email, employeeCode, mobile }) {
   const nameParts = String(name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u);

@@ -1,19 +1,20 @@
 // ==========================================================
-// Shared branded HTML email shell. Every system-generated email
-// (approval/rejection notices, reminders, booking/vendor
-// correspondence, password reset, etc.) should build its content via
-// buildEmailHtml() below instead of hand-rolling inline HTML, so every
-// email the app sends shares one consistent layout, header, and
-// footer instead of a different ad hoc `<p>...</p>` string per call
-// site.
+// Shared branded HTML email shell. Every system-generated email is
+// rendered by utils/emailTemplates (the Main Admin's editable
+// templates), which wraps the body in buildEmailHtml() below so every
+// email shares one layout: logo + header, white content card, footer.
+// The logo, header and footer come from the Email Templates screen
+// (`layout`); without one, the built-in Travel Desk look is used.
 // ==========================================================
 
 const BRAND_NAME = 'Travel Desk';
-const BRAND_COLOR = '#4f46e5';
-const BRAND_COLOR_DARK = '#4338ca';
+const COMPANY_NAME = 'Rubamin';
+const BRAND_COLOR = '#4f46e5';      // Deep Indigo — matches the app's primary colour
 const TEXT_COLOR = '#1e293b';
 const MUTED_COLOR = '#64748b';
 const BORDER_COLOR = '#e5e7f0';
+// Content-ID of the inline logo; mailer.js attaches backend/assets/logo-web.png under it.
+const LOGO_CID = 'rubamin-logo';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -48,9 +49,27 @@ function textToHtmlParagraphs(text) {
  * @param {{label: string, url: string}} [params.cta] - optional button
  * @param {string} [params.footerNote] - optional extra line under the standard footer
  * @param {string} [params.accentColor] - optional colour for a line along the top of the card and the button
+ * @param {Object} [params.layout] - from the Email Templates screen
+ * @param {string|null} [params.layout.logoSrc] - logo image src (cid: or data:); null hides the logo
+ * @param {string} [params.layout.headerHtml] - safe HTML shown right of the logo
+ * @param {string} [params.layout.footerHtml] - safe HTML footer under the card
  */
-function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, accentColor }) {
+function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, accentColor, layout }) {
   const year = new Date().getFullYear();
+  const logoSrc = layout ? layout.logoSrc : `cid:${LOGO_CID}`;
+  const headerHtml = layout ? (layout.headerHtml || '') : escapeHtml(BRAND_NAME);
+  const footerHtml = layout
+    ? (layout.footerHtml || '')
+    : `This is an automated message from ${escapeHtml(BRAND_NAME)} — please don't reply directly to this email.`
+      + `<br/>&copy; ${year} ${escapeHtml(COMPANY_NAME)} ${escapeHtml(BRAND_NAME)}.`;
+  const logoCell = logoSrc
+    ? `<td style="vertical-align:middle; width:1%; white-space:nowrap; padding-right:16px;">
+                      <img src="${logoSrc}" alt="${escapeHtml(COMPANY_NAME.toUpperCase())}" height="30" style="display:block; height:30px; width:auto; border:0; font-weight:700; font-size:18px; color:${TEXT_COLOR};" />
+                    </td>`
+    : '';
+  const headerCellStyle = layout
+    ? `vertical-align:middle; text-align:${logoSrc ? 'right' : 'left'}; font-size:13px; color:${TEXT_COLOR};`
+    : `vertical-align:middle; text-align:right; font-weight:700; font-size:13px; letter-spacing:1.5px; text-transform:uppercase; color:${BRAND_COLOR};`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -67,24 +86,22 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;">
             <tr>
               <td style="padding:0 4px 16px;">
-                <table role="presentation" cellpadding="0" cellspacing="0">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                   <tr>
-                    <td style="background:linear-gradient(135deg, ${BRAND_COLOR}, ${BRAND_COLOR_DARK}); border-radius:8px; width:36px; height:36px; text-align:center; vertical-align:middle;">
-                      <span style="color:#ffffff; font-weight:700; font-size:15px; line-height:36px;">TD</span>
-                    </td>
-                    <td style="padding-left:10px; font-weight:700; font-size:17px; color:${TEXT_COLOR};">${escapeHtml(BRAND_NAME)}</td>
+                    ${logoCell}
+                    <td style="${headerCellStyle}">${headerHtml}</td>
                   </tr>
                 </table>
               </td>
             </tr>
             <tr>
-              <td style="background-color:#ffffff; border:1px solid ${BORDER_COLOR};${accentColor ? ` border-top:4px solid ${accentColor};` : ''} border-radius:12px; padding:32px;">
-                ${heading ? `<h1 style="margin:0 0 16px; font-size:19px; color:${TEXT_COLOR};">${escapeHtml(heading)}</h1>` : ''}
+              <td style="background-color:#ffffff; border:1px solid ${BORDER_COLOR};border-top:4px solid ${accentColor || BRAND_COLOR}; border-radius:4px; padding:28px;">
+                ${heading ? `<h1 style="margin:0 0 16px; font-size:19px; color:${BRAND_COLOR};">${escapeHtml(heading)}</h1>` : ''}
                 <div style="font-size:14.5px; line-height:1.6; color:${TEXT_COLOR};">${bodyHtml}</div>
                 ${cta ? `
                 <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:24px;">
                   <tr>
-                    <td style="border-radius:8px; background-color:${accentColor || BRAND_COLOR};">
+                    <td style="border-radius:4px; background-color:${accentColor || BRAND_COLOR};">
                       <a href="${escapeHtml(cta.url)}" style="display:inline-block; padding:11px 22px; font-size:14px; font-weight:600; color:#ffffff; text-decoration:none;">${escapeHtml(cta.label)}</a>
                     </td>
                   </tr>
@@ -93,9 +110,8 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
             </tr>
             <tr>
               <td style="padding:20px 8px 0; text-align:center; font-size:12px; color:${MUTED_COLOR};">
-                This is an automated message from ${escapeHtml(BRAND_NAME)} — please don't reply directly to this email.
+                ${footerHtml}
                 ${footerNote ? `<br/>${escapeHtml(footerNote)}` : ''}
-                <br/>&copy; ${year} ${escapeHtml(BRAND_NAME)}.
               </td>
             </tr>
           </table>
@@ -106,4 +122,4 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
 </html>`;
 }
 
-module.exports = { buildEmailHtml, textToHtmlParagraphs, escapeHtml };
+module.exports = { buildEmailHtml, textToHtmlParagraphs, escapeHtml, LOGO_CID };

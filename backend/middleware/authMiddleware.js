@@ -109,7 +109,9 @@ function authenticateVendorSession(req, res, next) {
     req.vendorSession = {
       requestId: decoded.requestId,
       vendorId: decoded.vendorId,
-      vendorCode: decoded.vendorCode
+      vendorCode: decoded.vendorCode,
+      // The one booking (service) this session is for; null on old links.
+      service: decoded.service || null
     };
 
     return next();

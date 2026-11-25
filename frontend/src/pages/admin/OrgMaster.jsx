@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
+import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
 import Pagination from '../../components/admin/Pagination';
 import { refreshProfitCenters } from '../../components/common/ProfitCenterSelect';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
@@ -17,6 +18,9 @@ const emptyForm = {
 const OrgMaster = () => {
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,7 +32,7 @@ const OrgMaster = () => {
   const loadOrgs = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/admin/org', { params: { page, pageSize: 10, search } });
+      const response = await api.get('/admin/org', { params: { page, pageSize: 10, search, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
@@ -36,7 +40,7 @@ const OrgMaster = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search]);
+  }, [page, search, cf.params]);
 
   useEffect(() => { loadOrgs(); }, [loadOrgs]);
 
@@ -110,6 +114,7 @@ const OrgMaster = () => {
       {message && <div className="alert alert-info">{message}</div>}
 
       <BulkUploadPanel
+        templateName="org"
         title="Upload Org Master"
         expectedColumns="Company Code, Company Name, Business Unit, Division, Plant / Location, Department, Profit Center"
         onUpload={async (file) => {
@@ -189,6 +194,7 @@ const OrgMaster = () => {
                   <th>Division</th>
                   <th></th>
                 </tr>
+                <FilterRow columns={[{ key: 'company_code' }, { key: 'company_name' }, { key: 'profit_center' }, { key: 'plant_location' }, { key: 'department' }, { key: 'business_unit' }, { key: 'division' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row) => (

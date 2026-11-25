@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
+import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
 import Pagination from '../../components/admin/Pagination';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import GradeMappingPanel from '../../components/admin/GradeMappingPanel';
@@ -11,6 +12,9 @@ const emptyForm = { grade_or_designation: '', request_type: 'Car', is_eligible: 
 const TravelPolicy = () => {
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [message, setMessage] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -19,13 +23,13 @@ const TravelPolicy = () => {
 
   const loadPolicies = useCallback(async () => {
     try {
-      const response = await api.get('/admin/travel-policy', { params: { page, pageSize: 20 } });
+      const response = await api.get('/admin/travel-policy', { params: { page, pageSize: 20, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load travel policies.');
     }
-  }, [page]);
+  }, [page, cf.params]);
 
   useEffect(() => { loadPolicies(); }, [loadPolicies]);
 
@@ -100,6 +104,7 @@ const TravelPolicy = () => {
       {message && <div className="alert alert-info">{message}</div>}
 
       <BulkUploadPanel
+        templateName="travelPolicy"
         title="Upload Travel Policy"
         expectedColumns="Policy Grade, Request Type (Car / Train / Flight-Domestic / Flight-International), Eligible (Y/N), Class of Travel, Max Amount, Remarks"
         onUpload={async (file) => {
@@ -167,6 +172,7 @@ const TravelPolicy = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
+                <FilterRow columns={[{ key: 'grade' }, { key: 'request_type', options: ['Car', 'Train', 'Flight-Domestic', 'Flight-International'] }, { key: 'eligible', options: ['Yes', 'No'] }, { key: 'travel_class' }, { key: 'max_amount' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row) => (

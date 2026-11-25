@@ -60,9 +60,13 @@ function verifyUserToken(token) {
  * Scoped tightly to one RequestID + one VendorID — it cannot be reused
  * for any other request or any other vendor.
  */
-function signVendorLinkToken({ requestId, vendorId, vendorCode }) {
+// `service` (Flight / Train / Car / Hotel ...) ties the link to ONE booking
+// of the request: a vendor who quotes for several bookings of the same
+// request gets one link per booking, and each link shows only its own.
+// (Links sent before this have no service and still open.)
+function signVendorLinkToken({ requestId, vendorId, vendorCode, service = null }) {
   return jwt.sign(
-    { scope: SCOPE.VENDOR_LINK, requestId, vendorId, vendorCode },
+    { scope: SCOPE.VENDOR_LINK, requestId, vendorId, vendorCode, service },
     VENDOR_TOKEN_SECRET,
     { expiresIn: VENDOR_LINK_EXPIRY }
   );
@@ -72,9 +76,9 @@ function signVendorLinkToken({ requestId, vendorId, vendorCode }) {
  * Sign the short-lived working-session token handed back to the vendor's
  * browser once their emailed link has been verified.
  */
-function signVendorSessionToken({ requestId, vendorId, vendorCode }) {
+function signVendorSessionToken({ requestId, vendorId, vendorCode, service = null }) {
   return jwt.sign(
-    { scope: SCOPE.VENDOR_SESSION, requestId, vendorId, vendorCode },
+    { scope: SCOPE.VENDOR_SESSION, requestId, vendorId, vendorCode, service },
     VENDOR_TOKEN_SECRET,
     { expiresIn: VENDOR_SESSION_EXPIRY }
   );

@@ -102,7 +102,53 @@ function allowedGroupApproverRoles() {
 const GROUP_APPROVER_SQL = (alias = 'e') => `(${alias}.role IN ('BusinessHead', 'MainAdmin')
   OR EXISTS (SELECT 1 FROM tbl_employees rpt WHERE rpt.reporting_manager_id = ${alias}.id AND rpt.is_active = 1))`;
 
+// Display names (match frontend/src/utils/rbac.js ROLE_LABELS).
+const ROLE_LABELS = Object.freeze({
+  [ROLES.EMPLOYEE]: 'Employee',
+  [ROLES.BUSINESS_HEAD]: 'Business Head',
+  [ROLES.HR_ADMIN]: 'Admin / HR',
+  [ROLES.MAIN_ADMIN]: 'Main Admin',
+  [ROLES.FINANCE]: 'Finance'
+});
+
+// Other spellings people type in Excel for a role.
+const ROLE_ALIASES = Object.freeze({
+  hradmin: ROLES.HR_ADMIN,
+  hr: ROLES.HR_ADMIN,
+  admin: ROLES.HR_ADMIN,
+  adminhr: ROLES.HR_ADMIN,
+  md: ROLES.MAIN_ADMIN,
+  bh: ROLES.BUSINESS_HEAD
+});
+
+const roleKey = (value) => String(value || '').toLowerCase().replace(/[^a-z]/g, '');
+
+/**
+ * A role as typed in an upload ("Business Head", "Admin / HR",
+ * "BusinessHead", "main admin", ...) -> its code, or null if unknown.
+ */
+function parseRoleInput(value) {
+  const key = roleKey(value);
+  if (!key) return null;
+  const byCodeOrLabel = LOGIN_ROLES.find((code) => roleKey(code) === key || roleKey(ROLE_LABELS[code]) === key);
+  return byCodeOrLabel || ROLE_ALIASES[key] || null;
+}
+
+/**
+ * Roles offered in drop-downs and the upload template. Finance is left
+ * out while the expense module is off (utils/features.js); the role
+ * itself still works for existing accounts.
+ */
+function assignableRoles() {
+  // eslint-disable-next-line global-require
+  const { isExpenseModuleEnabled } = require('./features');
+  return LOGIN_ROLES.filter((code) => code !== ROLES.FINANCE || isExpenseModuleEnabled());
+}
+
 module.exports = {
+  ROLE_LABELS,
+  parseRoleInput,
+  assignableRoles,
   ROLES,
   LOGIN_ROLES,
   canBookOnBehalf,

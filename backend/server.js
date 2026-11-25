@@ -30,6 +30,9 @@ const hrAdminMappingRoutes = require('./routes/masterData/hrAdminMappingRoutes')
 const orgMasterRoutes = require('./routes/masterData/orgRoutes');
 const hotelBudgetPolicyRoutes = require('./routes/masterData/hotelBudgetPolicyRoutes');
 const travelPolicyRoutes = require('./routes/masterData/travelPolicyRoutes');
+const emailTemplateRoutes = require('./routes/masterData/emailTemplateRoutes');
+const dataToolsRoutes = require('./routes/masterData/dataToolsRoutes');
+const uploadTemplateRoutes = require('./routes/masterData/uploadTemplateRoutes');
 const { connectDB, closeDB } = require('./config/db');
 const { resolveSession } = require('./utils/userSession');
 const { attachSocketServer } = require('./utils/notificationService');
@@ -61,6 +64,9 @@ app.use('/api/admin/hr-admin-mapping', hrAdminMappingRoutes);
 app.use('/api/admin/org', orgMasterRoutes);
 app.use('/api/admin/hotel-budget-policy', hotelBudgetPolicyRoutes);
 app.use('/api/admin/travel-policy', travelPolicyRoutes);
+app.use('/api/admin/email-templates', emailTemplateRoutes);
+app.use('/api/admin/data-tools', dataToolsRoutes);
+app.use('/api/admin/templates', uploadTemplateRoutes);
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok' });

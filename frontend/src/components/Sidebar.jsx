@@ -1,7 +1,7 @@
 import React, { useLayoutEffect } from 'react';
 import {
   LayoutDashboard, Plane, CheckCircle2, Route, ClipboardCheck,
-  Users, Building2, MapPinned, ClipboardList, BedDouble, ListChecks, ShieldCheck, Wallet, GitBranch
+  Users, Building2, MapPinned, ClipboardList, BedDouble, ListChecks, ShieldCheck, Wallet, GitBranch, Mail, PanelLeftClose, PanelLeftOpen, DatabaseZap
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NavLink } from 'react-router-dom';
@@ -27,11 +27,13 @@ const NAV_LINKS = [
 const MASTER_DATA_LINKS = [
   { label: 'Employee Master', path: '/admin/employees', icon: Users, roles: ['MainAdmin'] },
   { label: 'Vendor Master', path: '/admin/vendors', icon: Building2, roles: ['MainAdmin'] },
-  { label: 'Admin / HR & Finance Mapping', path: '/admin/hr-admin-mapping', icon: MapPinned, roles: ['MainAdmin'] },
+  { label: EXPENSE_MODULE_ENABLED ? 'Admin / HR & Finance Mapping' : 'Admin / HR Mapping', path: '/admin/hr-admin-mapping', icon: MapPinned, roles: ['MainAdmin'] },
   { label: 'Org Master', path: '/admin/org', icon: ClipboardList, roles: ['MainAdmin'] },
   { label: 'Hotel Budget Policy', path: '/admin/hotel-budget-policy', icon: BedDouble, roles: ['MainAdmin'] },
   { label: 'Travel Policy', path: '/admin/travel-policy', icon: ShieldCheck, roles: ['MainAdmin'] },
-  { label: 'Approval Workflow', path: '/admin/approval-workflow', icon: GitBranch, roles: ['MainAdmin'] }
+  { label: 'Approval Workflow', path: '/admin/approval-workflow', icon: GitBranch, roles: ['MainAdmin'] },
+  { label: 'Email Templates', path: '/admin/email-templates', icon: Mail, roles: ['MainAdmin'] },
+  { label: 'Data Tools', path: '/admin/data-tools', icon: DatabaseZap, roles: ['MainAdmin'] }
 ];
 
 const NavSection = ({ links, userRole }) => {
@@ -45,10 +47,14 @@ const NavSection = ({ links, userRole }) => {
         <NavLink
           key={path}
           to={path}
-          className={({ isActive }) => `nav-link rounded px-3 py-2 d-flex align-items-center ${isActive ? 'active' : ''}`}
+          end={path === '/'}
+          // Native tooltip: page name when minimized, or when a long name is cut off.
+          title={label}
+          aria-label={label}
+          className={({ isActive }) => `nav-link d-flex align-items-center ${isActive ? 'active' : ''}`}
         >
-          <Icon size={18} className="me-2" />
-          {label}
+          <Icon size={18} className="td-nav-icon" />
+          <span className="td-nav-label">{label}</span>
         </NavLink>
       ))}
     </nav>
@@ -79,34 +85,54 @@ const useNavbarHeightVar = () => {
   }, []);
 };
 
-const Sidebar = ({ userRole = 'Employee' }) => {
+/**
+ * collapsed  — desktop "minimized" mode: icons only (state lives in App.jsx).
+ * mobileOpen — phone/tablet: sidebar slides in over the page as a drawer.
+ * onToggleCollapse — the minimize / expand button next to "Menu".
+ */
+const Sidebar = ({ userRole = 'Employee', collapsed = false, mobileOpen = false, onCloseMobile, onToggleCollapse }) => {
   const showMasterData = MASTER_DATA_LINKS.some((link) => link.roles.includes(userRole));
   useNavbarHeightVar();
 
   return (
-    <aside className="td-sidebar p-3" style={{ width: '260px' }}>
-      <div className="d-flex align-items-center mb-4">
-        <div className="rounded-circle p-2 me-2 text-white" style={{ background: 'linear-gradient(135deg, var(--td-primary), var(--td-primary-dark))' }}>
-          <Plane size={18} />
-        </div>
-        <div>
-          <h6 className="mb-0 fw-bold">Travel Desk</h6>
-          <small className="text-muted">{userRole}</small>
-        </div>
-      </div>
-
-      <NavSection links={NAV_LINKS} userRole={userRole} />
-
-      {showMasterData && (
-        <>
-          <hr />
-          <div className="text-muted small fw-semibold text-uppercase px-3 mb-1" style={{ fontSize: '0.7rem' }}>
-            Master Data
+    <>
+      {/* Dark backdrop behind the mobile drawer — tap to close. */}
+      <div
+        className={`td-sidebar-backdrop ${mobileOpen ? 'show' : ''}`}
+        onClick={onCloseMobile}
+        aria-hidden="true"
+      />
+      <aside
+        className={`td-sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}
+        aria-label="Main menu"
+      >
+        <div className="td-sidebar-scroll px-2 py-3">
+          <div className="td-sidebar-head">
+            <div className="td-sidebar-section">Menu</div>
+            {/* Desktop: minimize / expand the menu. Phones use the drawer instead. */}
+            <button
+              type="button"
+              className="td-sidebar-toggle d-none d-md-inline-flex"
+              onClick={onToggleCollapse}
+              title={collapsed ? 'Expand menu' : 'Minimize menu'}
+              aria-label={collapsed ? 'Expand menu' : 'Minimize menu'}
+              aria-expanded={!collapsed}
+            >
+              {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+            </button>
           </div>
-          <NavSection links={MASTER_DATA_LINKS} userRole={userRole} />
-        </>
-      )}
-    </aside>
+          <NavSection links={NAV_LINKS} userRole={userRole} />
+
+          {showMasterData && (
+            <div className="td-sidebar-group mt-3">
+              <div className="td-sidebar-section">Master Data</div>
+              <NavSection links={MASTER_DATA_LINKS} userRole={userRole} />
+            </div>
+          )}
+        </div>
+
+      </aside>
+    </>
   );
 };
 

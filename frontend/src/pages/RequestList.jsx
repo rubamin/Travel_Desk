@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import RequestTable from '../components/requests/RequestTable';
+import { useColumnFilters } from '../components/common/ColumnFilters';
 import Pagination from '../components/admin/Pagination';
 import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
@@ -24,16 +25,29 @@ const RequestList = () => {
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  // The navbar search links here with ?search=...; pick up a new term
+  // even when this page is already open.
+  const urlSearch = searchParams.get('search');
+  useEffect(() => {
+    if (urlSearch !== null) {
+      setSearch(urlSearch);
+      setPage(1);
+    }
+  }, [urlSearch]);
+
   const loadRequests = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const params = { page, pageSize: 10, search, status };
+      const params = { page, pageSize: 10, search, status, ...cf.params };
       if (scope !== 'all') params.scope = scope;
 
       const response = await api.get('/requests', { params });
@@ -44,7 +58,7 @@ const RequestList = () => {
     } finally {
       setLoading(false);
     }
-  }, [scope, search, status, page]);
+  }, [scope, search, status, page, cf.params]);
 
   useEffect(() => { loadRequests(); }, [loadRequests]);
 
@@ -96,7 +110,7 @@ const RequestList = () => {
 
           {error && <div className="alert alert-danger">{error}</div>}
 
-          <RequestTable rows={rows} />
+          <RequestTable rows={rows} columnFilters={cf} />
 
           <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
         </div>

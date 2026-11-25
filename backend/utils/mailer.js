@@ -8,6 +8,19 @@
 // MAIL_REDIRECT_TO=<address> (UAT) sends every email to that address
 // instead of the real recipient — see applyRedirect below.
 // ==========================================================
+const fs = require('fs');
+const path = require('path');
+const { LOGO_CID } = require('./emailTemplate');
+
+// Rubamin logo, embedded in branded emails as an inline (cid:) image so
+// it shows even when the app server isn't reachable from the recipient.
+const LOGO_PATH = path.join(__dirname, '..', 'assets', 'logo-web.png');
+
+function inlineLogoAttachments(html) {
+  if (!html || !html.includes(`cid:${LOGO_CID}`) || !fs.existsSync(LOGO_PATH)) return [];
+  return [{ filename: 'rubamin-logo.png', path: LOGO_PATH, cid: LOGO_CID }];
+}
+
 let nodemailer;
 try {
   // eslint-disable-next-line global-require
@@ -146,7 +159,10 @@ async function sendMail(message) {
     to,
     subject,
     html,
-    text
+    text,
+    // Templated e-mails (utils/emailTemplates) bring their own logo
+    // attachment (the one uploaded on the Email Templates screen).
+    attachments: message.attachments || inlineLogoAttachments(html)
   });
 
   return { delivered: true, simulated: false };

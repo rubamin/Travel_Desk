@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { formatDate } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
+import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
 /**
  * Bookings Admin / HR made WITHOUT a vendor quotation whose amount is
@@ -13,6 +14,7 @@ import { rupees } from '../../utils/currency';
 const TicketDeviationPanel = () => {
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
+  const cf = useColumnFilters();
   const [comment, setComment] = useState({});
   const [message, setMessage] = useState('');
 
@@ -51,9 +53,15 @@ const TicketDeviationPanel = () => {
             <table className="table table-sm align-middle mb-0">
               <thead>
                 <tr><th>Request</th><th>Traveler</th><th>Booking</th><th>Amount</th><th>Limit</th><th>Reason</th><th>Step</th><th>Trip</th><th></th></tr>
+                <FilterRow columns={[{ key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'booking' }, { key: 'amount' }, { key: 'limit' }, { key: 'reason' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {filterRows(rows, cf.debounced, {
+                  request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name,
+                  booking: (r) => `${r.item_label || r.service_type || ''} ${r.uploaded_by_name || ''}`,
+                  amount: (r) => r.amount, limit: (r) => r.policy_cap, reason: (r) => r.deviation_reason,
+                  step: (r) => r.deviation_level_label, trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+                }).map((r) => (
                   <tr key={r.ticket_id}>
                     <td><Link to={`/requests/${r.request_id}`}>#{r.request_id}</Link></td>
                     <td>{r.traveler_name || '—'}</td>

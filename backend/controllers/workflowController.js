@@ -1,5 +1,6 @@
 const { connectDB } = require('../config/db');
 const { writeAuditLog } = require('../utils/auditLog');
+const workflowRules = require('../utils/workflowRules');
 const {
   REQUEST_TYPES,
   WORKFLOW_ROLES,
@@ -10,8 +11,10 @@ const {
   workflowUserNames,
   saveWorkflow,
   previewWorkflow,
-  listBusinessHeads
+  listBusinessHeads,
+  MAX_STEPS
 } = require('../utils/approvalWorkflow');
+const { assignableRoles, ROLE_LABELS } = require('../utils/rbac');
 
 const idList = (value, max = 20) => String(value || '')
   .split(',')
@@ -122,4 +125,107 @@ const businessHeadsForGroup = async (req, res) => {
   }
 };
 
-module.exports = { listWorkflows, updateWorkflows, previewForBooking, businessHeadsForGroup };
+// ---------------------------------------------------------------------------
+// Special workflows (utils/workflowRules.js)
+// ---------------------------------------------------------------------------
+
+const RULES_NOT_SET_UP = 'Special workflows are not set up in the database yet: run database/scripts/037_workflow_rules_email_status.sql.';
+
+function ruleInput(body) {
+  return {
+    name: body?.name,
+    matchType: body?.matchType,
+    matchValue: body?.matchValue,
+    requestTypes: Array.isArray(body?.requestTypes) ? body.requestTypes : [],
+    approval: Array.isArray(body?.approval) ? body.approval : [],
+    deviation: Array.isArray(body?.deviation) ? body.deviation : [],
+    isActive: body?.isActive !== false
+  };
+}
+
+async function rulesResponse(pool) {
+  const rules = await workflowRules.listRules(pool);
+  const asWorkflows = Object.fromEntries(rules.map((r) => [r.ruleId, { Approval: r.approval, Deviation: r.deviation }]));
+  return { rules, users: await workflowUserNames(pool, asWorkflows) };
+}
+
+/** GET /api/workflows/rules — every Special workflow + the form's options. */
+const listRules = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    return res.json({
+      ...(await rulesResponse(pool)),
+      options: {
+        ...(await workflowRules.ruleOptions(pool)),
+        roles: assignableRoles().map((code) => ({ code, label: ROLE_LABELS[code] })),
+        matchTypes: workflowRules.MATCH_TYPES.map((code) => ({ code, label: workflowRules.MATCH_LABELS[code] })),
+        requestTypes: REQUEST_TYPES
+      }
+    });
+  } catch (error) {
+    console.error('Failed to load special workflows:', error);
+    return res.status(500).json({ message: 'Server error while loading the special workflows.' });
+  }
+};
+
+async function saveRuleHandler(req, res, ruleId) {
+  const input = ruleInput(req.body);
+  const error = workflowRules.validateRuleInput(input, { requestTypes: REQUEST_TYPES, workflowRoles: WORKFLOW_ROLES, maxSteps: MAX_STEPS });
+  if (error) return res.status(400).json({ message: error });
+  try {
+    const pool = await connectDB();
+    const userError = await validateSpecificUsers(pool, { approval: input.approval, deviation: input.deviation });
+    if (userError) return res.status(400).json({ message: userError });
+    const id = await workflowRules.saveRule(pool, ruleId, input, req.user.userId);
+    if (!id) return res.status(404).json({ message: 'Special workflow not found.' });
+    await writeAuditLog({
+      userId: req.user.userId,
+      action: ruleId ? 'SpecialWorkflowUpdated' : 'SpecialWorkflowCreated',
+      newValue: `#${id} ${input.name}: ${input.matchType}=${input.matchValue}; types=${input.requestTypes.join(',') || 'all'}; `
+        + `approval=${input.approval.join(' > ')}; deviation=${input.deviation.join(' > ') || '(normal)'}`
+    }).catch(() => {});
+    return res.json({ message: `Special workflow "${String(input.name).trim()}" saved.`, ...(await rulesResponse(pool)) });
+  } catch (err) {
+    if (err.number === 208) return res.status(500).json({ message: RULES_NOT_SET_UP });
+    console.error('Failed to save special workflow:', err);
+    return res.status(500).json({ message: 'Server error while saving the special workflow.' });
+  }
+}
+
+/** POST /api/workflows/rules */
+const createRule = (req, res) => saveRuleHandler(req, res, null);
+/** PUT /api/workflows/rules/:id */
+const updateRule = (req, res) => saveRuleHandler(req, res, Number(req.params.id));
+
+/** PUT /api/workflows/rules/:id/active  Body: { isActive } */
+const setRuleActive = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const isActive = req.body?.isActive !== false;
+    const found = await workflowRules.setRuleActive(pool, Number(req.params.id), isActive, req.user.userId);
+    if (!found) return res.status(404).json({ message: 'Special workflow not found.' });
+    return res.json({ message: isActive ? 'Special workflow switched ON.' : 'Special workflow switched OFF: the normal workflow is used.', ...(await rulesResponse(pool)) });
+  } catch (error) {
+    console.error('Failed to switch special workflow:', error);
+    return res.status(500).json({ message: 'Server error while switching the special workflow.' });
+  }
+};
+
+/** DELETE /api/workflows/rules/:id */
+const deleteRule = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const found = await workflowRules.deleteRule(pool, Number(req.params.id));
+    if (!found) return res.status(404).json({ message: 'Special workflow not found.' });
+    await writeAuditLog({ userId: req.user.userId, action: 'SpecialWorkflowDeleted', newValue: `#${req.params.id}` }).catch(() => {});
+    return res.json({ message: 'Special workflow deleted. Those travelers follow the normal workflow again.', ...(await rulesResponse(pool)) });
+  } catch (error) {
+    console.error('Failed to delete special workflow:', error);
+    return res.status(500).json({ message: 'Server error while deleting the special workflow.' });
+  }
+};
+
+module.exports = {
+  listWorkflows, updateWorkflows, previewForBooking, businessHeadsForGroup,
+  listRules, createRule, updateRule, setRuleActive, deleteRule
+};

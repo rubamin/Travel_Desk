@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
+import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
 import Pagination from '../../components/admin/Pagination';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 
@@ -25,6 +26,9 @@ const rupees = (value) => (value === null || value === undefined || value === ''
 const HotelBudgetPolicy = () => {
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
+  // Filters under the column headings (searched on the server, all pages).
+  const cf = useColumnFilters();
+  useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
   const [message, setMessage] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -33,13 +37,13 @@ const HotelBudgetPolicy = () => {
 
   const loadPolicies = useCallback(async () => {
     try {
-      const response = await api.get('/admin/hotel-budget-policy', { params: { page, pageSize: 20 } });
+      const response = await api.get('/admin/hotel-budget-policy', { params: { page, pageSize: 20, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load hotel budget policies.');
     }
-  }, [page]);
+  }, [page, cf.params]);
 
   useEffect(() => { loadPolicies(); }, [loadPolicies]);
 
@@ -109,6 +113,7 @@ const HotelBudgetPolicy = () => {
       {message && <div className="alert alert-info">{message}</div>}
 
       <BulkUploadPanel
+        templateName="hotelPolicy"
         title="Upload Hotel Policy"
         expectedColumns="Policy Grade, City Class (A/B), With Overnight Stay, Without Overnight Stay, Journey Allowance, At Actuals (Y/N), Remarks"
         hint='Policy Grade is the grade band (e.g. "Grade-II and Grade-III"). Employee grades are linked to these bands on the Travel Policy page → Grade Mapping. The full master workbook can be uploaded as-is.'
@@ -182,6 +187,7 @@ const HotelBudgetPolicy = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
+                <FilterRow columns={[{ key: 'grade' }, { key: 'city_class', options: ['A', 'B'] }, { key: 'with_overnight' }, { key: 'without_overnight' }, { key: 'journey_allowance' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row) => (

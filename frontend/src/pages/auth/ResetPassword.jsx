@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import PasswordField from '../../components/auth/PasswordField';
 import PasswordChecklist from '../../components/auth/PasswordChecklist';
+import AuthBrand from '../../components/auth/AuthBrand';
 
 const RESEND_WAIT_SECONDS = 60;
 const OTP_LENGTH = 6;
@@ -82,6 +83,7 @@ const ResetPassword = () => {
     <div className="auth-shell min-vh-100 d-flex align-items-center justify-content-center p-3">
       <div className="card auth-card shadow-lg border-0" style={{ width: '100%', maxWidth: '460px' }}>
         <div className="card-body p-4 p-md-5">
+          <AuthBrand />
           <h2 className="fw-bold mb-2 text-center">Set a New Password</h2>
           <p className="text-muted text-center mb-4">Enter the 6-digit code from the email and choose a new password.</p>
 

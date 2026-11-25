@@ -1,4 +1,5 @@
 const { sql, connectDB } = require('../../config/db');
+const { columnFilterSql } = require('../../utils/columnFilters');
 const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
 const { parseVendorTypes, serializeVendorTypes, ALLOWED_VENDOR_TYPES } = require('../../utils/vendorTypes');
@@ -9,6 +10,17 @@ const REQUIRED_FIELDS = ['vendor_code', 'vendor_name', 'email_id', 'mobile_numbe
 /**
  * GET /api/admin/vendors
  */
+// Column filters of the Vendor Master table (utils/columnFilters.js).
+const VENDOR_FILTER_COLUMNS = {
+  code: 'vendor_code',
+  name: 'vendor_name',
+  type: 'vendor_type',
+  contact: 'contact_person',
+  email: 'email_id',
+  mobile: 'mobile_number',
+  status: { sql: "CASE WHEN is_active = 1 THEN 'Active' ELSE 'Inactive' END", exact: true }
+};
+
 const listVendors = async (req, res) => {
   try {
     const pool = await connectDB();    const { page, pageSize, offset } = parsePagination(req.query);
@@ -17,21 +29,23 @@ const listVendors = async (req, res) => {
 
     const countRequest = pool.request();
     countRequest.input('searchLike', sql.NVarChar, searchLike);
+    const countFilters = columnFilterSql(countRequest, req.query, VENDOR_FILTER_COLUMNS);
     const countResult = await countRequest.query(`
       SELECT COUNT(*) AS totalCount
       FROM tbl_vendors
-      WHERE (@searchLike = '%%' OR vendor_code LIKE @searchLike OR vendor_name LIKE @searchLike OR email_id LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR vendor_code LIKE @searchLike OR vendor_name LIKE @searchLike OR email_id LIKE @searchLike)${countFilters}
     `);
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
     listRequest.input('offset', sql.Int, offset);
     listRequest.input('pageSize', sql.Int, pageSize);
+    const listFilters = columnFilterSql(listRequest, req.query, VENDOR_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
       SELECT id, vendor_code, vendor_name, vendor_type, contact_person, email_id, mobile_number,
              is_active, active_start_date, active_end_date
       FROM tbl_vendors
-      WHERE (@searchLike = '%%' OR vendor_code LIKE @searchLike OR vendor_name LIKE @searchLike OR email_id LIKE @searchLike)
+      WHERE (@searchLike = '%%' OR vendor_code LIKE @searchLike OR vendor_name LIKE @searchLike OR email_id LIKE @searchLike)${listFilters}
       ORDER BY id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);

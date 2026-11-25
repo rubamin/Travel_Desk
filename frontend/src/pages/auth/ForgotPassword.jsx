@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
+import AuthBrand from '../../components/auth/AuthBrand';
 
 /**
  * Step 1 of "Forgot password": emails a 6-digit code, then moves on to
@@ -30,6 +31,7 @@ const ForgotPassword = () => {
     <div className="auth-shell min-vh-100 d-flex align-items-center justify-content-center p-3">
       <div className="card auth-card shadow-lg border-0" style={{ width: '100%', maxWidth: '440px' }}>
         <div className="card-body p-4 p-md-5">
+          <AuthBrand />
           <h2 className="fw-bold mb-2 text-center">Forgot Password</h2>
           <p className="text-muted text-center mb-4">Enter your official email and we&apos;ll send you a 6-digit code to set a new password.</p>
 
