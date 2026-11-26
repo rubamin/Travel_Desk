@@ -24,6 +24,12 @@ const ACTIONS = {
     word: 'DELETE',
     text: 'All data of this module is DELETED. No backup is taken, so it cannot be brought back (unless an older backup exists).'
   },
+  table: {
+    title: 'Delete table data',
+    button: 'btn-danger',
+    word: 'DELETE',
+    text: 'All rows of this ONE table are DELETED. No backup is taken (use "Copy to backup" on the module first if you may need them back). Other tables of the module are not touched, except the ones listed below that need these rows.'
+  },
   restore: {
     title: 'Restore backup',
     button: 'btn-success',
@@ -32,7 +38,7 @@ const ACTIONS = {
   }
 };
 
-const ConfirmDialog = ({ module, action, onCancel, onDone }) => {
+const ConfirmDialog = ({ module, action, table, onCancel, onDone }) => {
   const info = ACTIONS[action];
   const [typed, setTyped] = useState('');
   const [resetIds, setResetIds] = useState(action !== 'restore');
@@ -43,9 +49,14 @@ const ConfirmDialog = ({ module, action, onCancel, onDone }) => {
     setBusy(true);
     setError('');
     try {
-      const response = action === 'restore'
-        ? await api.post(`/admin/data-tools/${module.key}/restore`, { confirm: typed })
-        : await api.post(`/admin/data-tools/${module.key}/clear`, { confirm: typed, backupFirst: action === 'move', resetIds });
+      let response;
+      if (action === 'restore') {
+        response = await api.post(`/admin/data-tools/${module.key}/restore`, { confirm: typed });
+      } else if (action === 'table') {
+        response = await api.post(`/admin/data-tools/${module.key}/tables/${encodeURIComponent(table.table)}/clear`, { confirm: typed, resetIds });
+      } else {
+        response = await api.post(`/admin/data-tools/${module.key}/clear`, { confirm: typed, backupFirst: action === 'move', resetIds });
+      }
       onDone(response.data.message);
     } catch (err) {
       setError(errorText(err, 'The action failed. Nothing was changed.'));
@@ -59,13 +70,25 @@ const ConfirmDialog = ({ module, action, onCancel, onDone }) => {
       <div className="modal-dialog modal-dialog-centered" role="document">
         <div className="modal-content">
           <div className="modal-header">
-            <h5 className="modal-title">{info.title}: {module.name}</h5>
+            <h5 className="modal-title">{info.title}: {table ? table.table : module.name}</h5>
             <button type="button" className="btn-close" aria-label="Close" onClick={onCancel} disabled={busy} />
           </div>
           <div className="modal-body">
             <p className="mb-2">{info.text}</p>
             <ul className="small text-muted mb-3">
+              {table ? (
+                <>
+                  <li>Module: <strong>{module.name}</strong> · rows in this table now: <strong>{table.rows}</strong></li>
+                  {table.alsoClears?.length > 0 && (
+                    <li className="text-danger">Also emptied (their rows need this table): <strong>{table.alsoClears.map((t) => {
+                      const other = module.tables.find((x) => x.table === t);
+                      return `${t} (${other ? other.rows : 0})`;
+                    }).join(', ')}</strong></li>
+                  )}
+                </>
+              ) : (
               <li>Rows now: <strong>{module.totalRows}</strong>{module.backup && <> · backup: <strong>{module.backup.totalRows}</strong> row(s) from {formatDateTime(module.backup.createdAt)}</>}</li>
+              )}
               {module.key === 'employees' && <li>Main Admin accounts are always kept.</li>}
               <li>Links from other modules to this data are cleared; if another module still NEEDS this data, nothing is deleted and you are told which module to clear first.</li>
               <li>Uploaded files on disk are not deleted.</li>
@@ -95,7 +118,7 @@ const ConfirmDialog = ({ module, action, onCancel, onDone }) => {
 const DataTools = () => {
   const [modules, setModules] = useState(null);
   const [message, setMessage] = useState({ type: '', text: '' });
-  const [dialog, setDialog] = useState(null); // { module, action }
+  const [dialog, setDialog] = useState(null); // { module, action, table? }
   const [busyKey, setBusyKey] = useState('');
   const [openKey, setOpenKey] = useState('');
   const cf = useColumnFilters();
@@ -132,7 +155,8 @@ const DataTools = () => {
       <h2 className="fw-bold mb-1">Data Tools</h2>
       <p className="text-muted mb-3" style={{ maxWidth: 820 }}>
         For testing and data checks. For each module you can copy the data to a backup, move it to the backup and empty the
-        module, delete it, or restore the backup — and start IDs from 1 again. Every action is all-or-nothing and is written
+        module, delete it, or restore the backup — and start IDs from 1 again. Open &quot;Show tables&quot; to delete the data of one
+        table only. Every action is all-or-nothing and is written
         to the audit log.
       </p>
       <div className="alert alert-warning small" style={{ maxWidth: 820 }}>
@@ -192,10 +216,27 @@ const DataTools = () => {
                       <tr>
                         <td colSpan={4} className="bg-light">
                           <table className="table table-sm mb-0 small">
-                            <thead><tr><th>Table</th><th className="text-end">Rows now</th><th className="text-end">In backup</th></tr></thead>
+                            <thead><tr><th>Table</th><th className="text-end">Rows now</th><th className="text-end">In backup</th><th className="text-end">Action</th></tr></thead>
                             <tbody>
                               {mod.tables.map((t) => (
-                                <tr key={t.table}><td><code>{t.table}</code></td><td className="text-end">{t.rows}</td><td className="text-end">{t.backupRows ?? '—'}</td></tr>
+                                <tr key={t.table}>
+                                  <td>
+                                    <code>{t.table}</code>
+                                    {t.alsoClears?.length > 0 && <div className="text-muted">Deleting also empties: {t.alsoClears.join(', ')}</div>}
+                                  </td>
+                                  <td className="text-end">{t.rows}</td>
+                                  <td className="text-end">{t.backupRows ?? '—'}</td>
+                                  <td className="text-end">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-outline-danger py-0"
+                                      onClick={() => setDialog({ module: mod, action: 'table', table: t })}
+                                      disabled={t.rows === 0 && !(t.alsoClears || []).some((x) => mod.tables.find((y) => y.table === x)?.rows)}
+                                    >
+                                      Delete
+                                    </button>
+                                  </td>
+                                </tr>
                               ))}
                             </tbody>
                           </table>
@@ -214,6 +255,7 @@ const DataTools = () => {
         <ConfirmDialog
           module={dialog.module}
           action={dialog.action}
+          table={dialog.table}
           onCancel={() => setDialog(null)}
           onDone={(text) => { setDialog(null); setMessage({ type: 'success', text }); load(); }}
         />

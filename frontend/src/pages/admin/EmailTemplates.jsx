@@ -12,6 +12,13 @@ import { useColumnFilters, FilterRow, filterRows } from '../../components/common
 const PREVIEW_DELAY_MS = 500;
 // The layout preview shows the shared header/footer around this e-mail.
 const LAYOUT_PREVIEW_KEY = 'workflow_notification';
+// ...or this one, to see the account / password line colour.
+const ACCOUNT_PREVIEW_KEY = 'password_changed';
+
+const LINE_COLORS = [
+  { key: 'accountLineColor', label: 'Account & password e-mails', hint: 'Line along the top (built-in: red).', previewKey: ACCOUNT_PREVIEW_KEY },
+  { key: 'lineColor', label: 'All other e-mails', hint: 'Line along the top and the button (built-in: indigo).', previewKey: LAYOUT_PREVIEW_KEY }
+];
 
 const errorText = (err, fallback) => err.response?.data?.message || fallback;
 
@@ -314,17 +321,24 @@ const TemplateEditor = ({ templateKey, onBack, onSaved }) => {
 
 const LayoutEditor = () => {
   const [layout, setLayout] = useState(null);
-  const [form, setForm] = useState({ showLogo: true, headerHtml: '', footerHtml: '' });
+  const [form, setForm] = useState({ showLogo: true, headerHtml: '', footerHtml: '', accountLineColor: '', lineColor: '' });
+  const [previewKey, setPreviewKey] = useState(LAYOUT_PREVIEW_KEY);
   const [message, setMessage] = useState({ type: '', text: '' });
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   // logoVersion forces a new preview after a logo upload (same form values).
   const [logoVersion, setLogoVersion] = useState(0);
-  const { preview, error: previewError } = usePreview(layout ? LAYOUT_PREVIEW_KEY : null, { layout: form, logoVersion });
+  const { preview, error: previewError } = usePreview(layout ? previewKey : null, { layout: form, logoVersion });
 
   const apply = (data) => {
     setLayout(data);
-    setForm({ showLogo: data.showLogo, headerHtml: data.headerHtml || '', footerHtml: data.footerHtml || '' });
+    setForm({
+      showLogo: data.showLogo,
+      headerHtml: data.headerHtml || '',
+      footerHtml: data.footerHtml || '',
+      accountLineColor: data.accountLineColor || data.defaults?.accountLineColor || '',
+      lineColor: data.lineColor || data.defaults?.lineColor || ''
+    });
     setLogoVersion((v) => v + 1);
   };
 
@@ -363,7 +377,7 @@ const LayoutEditor = () => {
   const save = () => call(() => api.put('/admin/email-templates/layout', form), 'Failed to save.');
   const removeLogo = () => call(() => api.delete('/admin/email-templates/layout/logo'), 'Failed to remove the logo.');
   const restoreDefaults = () => {
-    if (!window.confirm('Put the logo, header and footer back to the original defaults?')) return;
+    if (!window.confirm('Put the logo, header, footer and line colours back to the original defaults?')) return;
     call(() => api.post('/admin/email-templates/layout/reset'), 'Failed to restore the defaults.');
   };
 
@@ -380,7 +394,7 @@ const LayoutEditor = () => {
         </div>
         <div className="d-flex gap-2">
           <button type="button" className="btn btn-outline-danger" onClick={restoreDefaults} disabled={busy || !layout.isCustomized}>Restore defaults</button>
-          <button type="button" className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Please wait...' : 'Save header & footer'}</button>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Please wait...' : 'Save header, footer & colours'}</button>
         </div>
       </div>
 
@@ -425,6 +439,40 @@ const LayoutEditor = () => {
             </div>
           </div>
 
+          <div className="card mb-3">
+            <div className="card-body">
+              <h6 className="fw-bold">Line colours <span className="text-muted fw-normal small">(the coloured line on top of the message)</span></h6>
+              {LINE_COLORS.map((c) => {
+                const def = layout.defaults?.[c.key];
+                return (
+                  <div key={c.key} className="d-flex flex-wrap align-items-center gap-2 mb-2">
+                    <input
+                      type="color"
+                      className="form-control form-control-color"
+                      id={`color-${c.key}`}
+                      value={form[c.key] || def || '#000000'}
+                      onChange={(e) => { const v = e.target.value; setForm((f) => ({ ...f, [c.key]: v })); setPreviewKey(c.previewKey); }}
+                      title={c.label}
+                    />
+                    <label htmlFor={`color-${c.key}`} className="mb-0" style={{ minWidth: 200 }}>
+                      <span className="fw-semibold">{c.label}</span> <code className="small">{form[c.key]}</code>
+                      <div className="small text-muted">{c.hint}</div>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary"
+                      onClick={() => { setForm((f) => ({ ...f, [c.key]: def })); setPreviewKey(c.previewKey); }}
+                      disabled={!def || form[c.key] === def}
+                    >
+                      Use default
+                    </button>
+                  </div>
+                );
+              })}
+              <div className="small text-muted">Click &quot;Save header, footer &amp; colours&quot; to use the new colours.</div>
+            </div>
+          </div>
+
           <div className="card">
             <div className="card-body">
               <h6 className="fw-bold">Footer <span className="text-muted fw-normal small">(under the message)</span></h6>
@@ -433,6 +481,13 @@ const LayoutEditor = () => {
           </div>
         </div>
         <div className="col-12 col-xl-6">
+          <div className="btn-group btn-group-sm mb-2" role="group" aria-label="Preview e-mail">
+            {LINE_COLORS.map((c) => (
+              <button key={c.previewKey} type="button" className={`btn ${previewKey === c.previewKey ? 'btn-secondary' : 'btn-outline-secondary'}`} onClick={() => setPreviewKey(c.previewKey)}>
+                Preview: {c.label.toLowerCase()}
+              </button>
+            ))}
+          </div>
           <PreviewPane preview={preview} error={previewError} />
         </div>
       </div>

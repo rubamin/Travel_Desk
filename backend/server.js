@@ -68,6 +68,15 @@ app.use('/api/admin/email-templates', emailTemplateRoutes);
 app.use('/api/admin/data-tools', dataToolsRoutes);
 app.use('/api/admin/templates', uploadTemplateRoutes);
 
+// Optional local-only UAT kit (backend/uat/ is gitignored). Not present
+// on other machines / production, where this does nothing.
+try {
+  app.use('/api/uat', require('./uat/uatRoutes'));
+  console.log('[uat] UAT testing API enabled at /api/uat (local kit).');
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND' || !String(error.message).includes('uatRoutes')) throw error;
+}
+
 app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });

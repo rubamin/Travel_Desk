@@ -6,7 +6,8 @@ import api from '../../services/api';
  * onSelect(employee) when the user picks a result.
  *
  * Props:
- *   purpose       'onbehalf' (default) | 'traveler' | 'approver' — which
+ *   purpose       'onbehalf' (default) | 'traveler' | 'approver' | 'admin'
+ *                 (Main Admin only: everyone, active and inactive) — which
  *                 employees the server returns (see
  *                 employeeProfileController.searchEmployees).
  *   excludeIds    ids to hide from the results (e.g. people already
@@ -86,7 +87,12 @@ const EmployeeTypeahead = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => handleSelect(emp)}
             >
-              <div className="fw-semibold">{emp.employee_name} ({emp.employee_code})</div>
+              <div className="fw-semibold">
+                {emp.employee_name} ({emp.employee_code})
+                {emp.is_active !== undefined && emp.is_active !== null && (
+                  <span className={`badge ms-2 ${emp.is_active ? 'bg-success' : 'bg-secondary'}`}>{emp.is_active ? 'Active' : 'Inactive'}</span>
+                )}
+              </div>
               <div className="text-muted small">{[emp.designation, emp.department, emp.official_email].filter(Boolean).join(' · ')}</div>
             </li>
           ))}

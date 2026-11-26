@@ -20,6 +20,9 @@
 //     replaces the old one. Restore replaces the module's current data
 //     with the backup.
 //   * Uploaded files on disk (tickets, attachments) are never touched.
+//   * One table of a module can also be emptied on its own (clearTable):
+//     the module's tables that MUST point at it are emptied with it,
+//     optional links are cleared, and the module backup is not touched.
 // ==========================================================
 const { sql, connectDB } = require('../config/db');
 
@@ -196,6 +199,35 @@ function goingRowsSql(mod, table, meta, column) {
   const spec = deleteSpec(mod, table, meta);
   if (spec.none) return null;
   return `SELECT ${q(column)} FROM ${q(table)}${spec.where ? ` WHERE ${spec.where}` : ''}`;
+}
+
+// ---------------------------------------------------------------- one table
+
+/**
+ * `table` plus the module's tables whose rows MUST point at it (required
+ * links, followed down), in the module's order.
+ */
+function withDependents(table, tables, meta) {
+  const set = new Set([table]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    meta.fks.forEach((fk) => {
+      if (set.has(fk.parent_table) && !fk.is_nullable && tables.includes(fk.child_table) && !set.has(fk.child_table)) {
+        set.add(fk.child_table);
+        grew = true;
+      }
+    });
+  }
+  return tables.filter((t) => set.has(t));
+}
+
+/** The module cut down to some of its tables (its filters only where they apply). */
+function subModule(mod, tables) {
+  const filters = mod.filters
+    ? Object.fromEntries(Object.entries(mod.filters).filter(([t]) => tables.includes(t)))
+    : {};
+  return { ...mod, tables, filters: Object.keys(filters).length ? filters : undefined };
 }
 
 // ---------------------------------------------------------------- clear
@@ -408,7 +440,13 @@ async function overview() {
       key: mod.key,
       name: mod.name,
       description: mod.description,
-      tables: tables.map((t) => ({ table: t, rows: counts[t], backupRows: modBackups.find((b) => b.table_name === t)?.row_count ?? null })),
+      tables: tables.map((t) => ({
+        table: t,
+        rows: counts[t],
+        backupRows: modBackups.find((b) => b.table_name === t)?.row_count ?? null,
+        // Emptying this table alone also empties these (they need its rows).
+        alsoClears: withDependents(t, tables, meta).filter((x) => x !== t)
+      })),
       totalRows: Object.values(counts).reduce((a, b) => a + b, 0),
       backup: modBackups.length ? {
         createdAt: modBackups[0].created_at,
@@ -443,6 +481,24 @@ async function clearModule(key, { backupFirst = false, resetIds = false } = {}, 
   });
 }
 
+/**
+ * Empties one table of a module (and the module tables that need its
+ * rows). No backup is taken. options.resetIds = next IDs start from 1.
+ */
+async function clearTable(key, table, { resetIds = false } = {}) {
+  const mod = requireModule(key);
+  const meta = await loadMeta(await connectDB());
+  const tables = presentTables(mod, meta);
+  if (!tables.includes(table)) throw new DataToolError('This table is not part of the module.');
+  const subset = withDependents(table, tables, meta);
+  const sub = subModule(mod, subset);
+  return runInTransaction(async (tx) => {
+    const result = await clearInTx(tx, sub, subset, meta);
+    if (resetIds) await resetIdentities(tx, subset, meta);
+    return { ...result, tables: subset };
+  });
+}
+
 async function restoreModule(key, { resetIds = false } = {}) {
   const mod = requireModule(key);
   const meta = await loadMeta(await connectDB());
@@ -455,7 +511,7 @@ async function restoreModule(key, { resetIds = false } = {}) {
 }
 
 module.exports = {
-  MODULES, DataToolError, overview, backupModule, clearModule, restoreModule,
+  MODULES, DataToolError, overview, backupModule, clearModule, clearTable, restoreModule,
   // for tests only
-  _internal: { deleteSpec, deleteOrder, planReferences, MODULE_BY_KEY }
+  _internal: { deleteSpec, deleteOrder, planReferences, withDependents, subModule, MODULE_BY_KEY }
 };

@@ -29,14 +29,14 @@ const getRoutingOverview = async (req, res) => {
       SELECT id, employee_code, employee_name, official_email, department, profit_center
       FROM tbl_employees
       -- Nobody to approve their requests: no Reporting Manager AND no Business Head.
-      WHERE is_active = 1 AND role IN ('Employee', 'Finance', 'HRAdmin') AND reporting_manager_id IS NULL AND business_head_id IS NULL
+      WHERE is_active = 1 AND role IN ('Employee', 'Manager', 'Finance', 'HRAdmin') AND reporting_manager_id IS NULL AND business_head_id IS NULL
       ORDER BY employee_name
     `);
 
     const missingBusinessHeadResult = await pool.request().query(`
       SELECT id, employee_code, employee_name, official_email, department, profit_center
       FROM tbl_employees
-      WHERE is_active = 1 AND role IN ('Employee', 'Finance', 'HRAdmin', 'BusinessHead') AND business_head_id IS NULL
+      WHERE is_active = 1 AND role IN ('Employee', 'Manager', 'Finance', 'HRAdmin', 'BusinessHead') AND business_head_id IS NULL
       ORDER BY employee_name
     `);
 

@@ -7,6 +7,7 @@
 export const ROLES = Object.freeze({
   // No HOD role: approvals go to each traveler's Reporting Manager.
   EMPLOYEE: 'Employee',
+  MANAGER: 'Manager', // can be chosen as a Reporting Manager
   BUSINESS_HEAD: 'BusinessHead',
   HR_ADMIN: 'HRAdmin',
   MAIN_ADMIN: 'MainAdmin',
@@ -16,6 +17,7 @@ export const ROLES = Object.freeze({
 
 export const LOGIN_ROLES = Object.freeze([
   ROLES.EMPLOYEE,
+  ROLES.MANAGER,
   ROLES.BUSINESS_HEAD,
   ROLES.HR_ADMIN,
   ROLES.MAIN_ADMIN,
@@ -66,6 +68,7 @@ export function allowedOnBehalfTargetRoles() {
  */
 export const ROLE_LABELS = Object.freeze({
   [ROLES.EMPLOYEE]: 'Employee',
+  [ROLES.MANAGER]: 'Manager',
   [ROLES.BUSINESS_HEAD]: 'Business Head',
   [ROLES.HR_ADMIN]: 'Admin / HR',
   [ROLES.MAIN_ADMIN]: 'Main Admin',
@@ -81,6 +84,16 @@ export const WORKFLOW_ROLE_LABELS = Object.freeze({
   SpecificUser: 'Specific Approver',
   MainAdmin: 'Main Admin'
 });
+
+/**
+ * Text for a person in a user drop-down: "Name (CODE) - Active" or
+ * "... - Inactive". `is_active` missing = no status shown.
+ */
+export function userOptionLabel(u) {
+  const base = `${u.employee_name} (${u.employee_code})`;
+  if (u.is_active === undefined || u.is_active === null) return base;
+  return `${base} - ${u.is_active ? 'Active' : 'Inactive'}`;
+}
 
 export function roleLabel(role) {
   if (!role) return '';

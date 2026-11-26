@@ -75,9 +75,8 @@ async function assertUserCanHoldMapping(pool, userId, serviceType) {
       ? 'Only employees with the Finance role can be given a Finance mapping.'
       : 'Only employees with the HRAdmin role can be assigned a travel service mapping.';
   }
-  if (!result.recordset[0].is_active) {
-    return 'That user account is inactive.';
-  }
+  // An inactive user may be mapped (the screen shows the status); the
+  // work waits for them until they are activated.
   return null;
 }
 
@@ -294,16 +293,17 @@ const listGroupedMappings = async (req, res) => {
 
 /**
  * GET /api/admin/hr-admin-mapping/assignable-users
- * Active HRAdmin and Finance users for the mapping form's user picker.
+ * HRAdmin and Finance users (active and inactive, with is_active) for
+ * the mapping form's user pickers; active ones first.
  */
 const listAssignableUsers = async (req, res) => {
   try {
     const pool = await connectDB();
     const result = await pool.request().query(`
-      SELECT id, employee_code, employee_name, official_email, role
+      SELECT id, employee_code, employee_name, official_email, role, is_active
       FROM tbl_employees
-      WHERE is_active = 1 AND role IN ('HRAdmin', 'Finance')
-      ORDER BY role, employee_name
+      WHERE role IN ('HRAdmin', 'Finance')
+      ORDER BY role, is_active DESC, employee_name
     `);
     return res.status(200).json({ rows: result.recordset });
   } catch (error) {
@@ -698,7 +698,8 @@ const saveAlternate = async (req, res) => {
     const user = users.find((u) => u.id === userId);
     const delegate = users.find((u) => u.id === delegateUserId);
     if (!user) return res.status(404).json({ message: 'That user does not exist.' });
-    if (!delegate || !delegate.is_active) return res.status(400).json({ message: 'The alternate user does not exist or is inactive.' });
+    // An inactive alternate may be saved: while inactive, the work simply stays with the user (utils/mappingDelegation.js).
+    if (!delegate) return res.status(400).json({ message: 'The alternate user does not exist.' });
     if (![ROLES.HR_ADMIN, ROLES.FINANCE].includes(user.role)) {
       return res.status(400).json({ message: 'Only Admin / HR and Finance users can have an alternate.' });
     }

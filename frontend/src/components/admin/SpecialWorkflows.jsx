@@ -141,7 +141,7 @@ const SpecialWorkflows = () => {
                   <>
                     <EmployeeTypeahead
                       key={pickerKey}
-                      purpose="traveler"
+                      purpose="admin"
                       placeholder="Search the employee..."
                       onSelect={(emp) => { setField('matchValue', String(emp.id)); setField('matchUserName', `${emp.employee_name} (${emp.employee_code})`); }}
                     />

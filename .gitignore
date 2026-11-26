@@ -9,3 +9,9 @@ build/
 backend/uploads/**
 !backend/uploads/**/
 !backend/uploads/**/.gitkeep
+
+# UAT testing kit — local only (never committed)
+database/uat/
+database/UAT_*.xlsx
+backend/uat/
+frontend/src/uat/

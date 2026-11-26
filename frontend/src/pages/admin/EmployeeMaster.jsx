@@ -6,7 +6,7 @@ import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import ProfitCenterSelect from '../../components/common/ProfitCenterSelect';
 import DateInput from '../../components/common/DateInput';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
-import { roleLabel } from '../../utils/rbac';
+import { roleLabel, userOptionLabel } from '../../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
 
 const emptyForm = {
@@ -31,7 +31,7 @@ const emptyForm = {
 // their travel requests and expense claims (Business Head if none).
 // Finance is hidden while the expense module is off (an employee who
 // already has it keeps it: their own role is always offered).
-const ROLES = ['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', ...(EXPENSE_MODULE_ENABLED ? ['Finance'] : [])];
+const ROLES = ['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', ...(EXPENSE_MODULE_ENABLED ? ['Finance'] : [])];
 
 
 const EmployeeMaster = () => {
@@ -52,13 +52,12 @@ const EmployeeMaster = () => {
   const [selectedIds, setSelectedIds] = useState([]);
   const [activating, setActivating] = useState(false);
   const [activationResults, setActivationResults] = useState([]);
-  const [dropdown, setDropdown] = useState([]);
-  // Reporting Manager options: only people who are managers (already
-  // someone's Reporting Manager, Business Heads, Main Admins) — not every
-  // employee. "Show all employees" is there for naming a NEW manager.
+  // Reporting Manager options: only users with the Manager, Business Head
+  // or Main Admin role (active and inactive, with their status). To make
+  // someone a manager, change their role to Manager.
   const [managerOptions, setManagerOptions] = useState([]);
-  const [showAllManagers, setShowAllManagers] = useState(false);
-  // Business Head options: only employees with the Business Head role.
+  // Business Head options: every user with the Business Head role
+  // (active and inactive, with their status).
   const [businessHeadOptions, setBusinessHeadOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -79,15 +78,6 @@ const EmployeeMaster = () => {
     }
   }, [page, search, statusFilter, cf.params]);
 
-  const loadDropdown = useCallback(async () => {
-    try {
-      const response = await api.get('/admin/employees/dropdown');
-      setDropdown(response.data.rows);
-    } catch (err) {
-      // non-fatal — form dropdowns just show empty
-    }
-  }, []);
-
   // `current` keeps the values already saved on the employee being edited
   // in their lists, even if that person would not qualify today.
   const loadApproverOptions = useCallback(async (current = {}) => {
@@ -104,7 +94,6 @@ const EmployeeMaster = () => {
   }, []);
 
   useEffect(() => { loadEmployees(); }, [loadEmployees]);
-  useEffect(() => { loadDropdown(); }, [loadDropdown]);
   useEffect(() => { loadApproverOptions(); }, [loadApproverOptions]);
 
   const handleChange = (e) => {
@@ -115,7 +104,6 @@ const EmployeeMaster = () => {
   const openAddForm = () => {
     setEditingId(null);
     setForm(emptyForm);
-    setShowAllManagers(false);
     loadApproverOptions();
     setShowForm(true);
   };
@@ -138,7 +126,6 @@ const EmployeeMaster = () => {
       role: row.role,
       date_of_birth: row.date_of_birth || ''
     });
-    setShowAllManagers(false);
     loadApproverOptions({ reporting_manager_id: row.reporting_manager_id, business_head_id: row.business_head_id });
     setShowForm(true);
   };
@@ -164,7 +151,6 @@ const EmployeeMaster = () => {
       }
       setShowForm(false);
       loadEmployees();
-      loadDropdown();
       loadApproverOptions();
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to save employee.');
@@ -232,7 +218,7 @@ const EmployeeMaster = () => {
     } finally {
       setActivating(false);
       loadEmployees();
-      loadDropdown();
+      loadApproverOptions();
     }
   };
 
@@ -342,21 +328,18 @@ const EmployeeMaster = () => {
               <label className="form-label">Reporting Manager</label>
               <select className="form-select" name="reporting_manager_id" value={form.reporting_manager_id} onChange={handleChange}>
                 <option value="">— None —</option>
-                {(showAllManagers ? dropdown : managerOptions)
+                {managerOptions
                   .filter((e) => e.id !== editingId)
-                  .map((e) => <option key={e.id} value={e.id}>{e.employee_name} ({e.employee_code})</option>)}
+                  .map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {userOptionLabel(e)}{!['Manager', 'BusinessHead', 'MainAdmin'].includes(e.role) ? ` (${roleLabel(e.role)})` : ''}
+                    </option>
+                  ))}
               </select>
-              <div className="form-check form-check-inline mt-1">
-                <input
-                  className="form-check-input"
-                  type="checkbox"
-                  id="show-all-managers"
-                  checked={showAllManagers}
-                  onChange={(e) => setShowAllManagers(e.target.checked)}
-                />
-                <label className="form-check-label small" htmlFor="show-all-managers">Show all employees (to set a new manager)</label>
+              <div className="form-text">
+                Approves this employee's travel requests and expense claims (Business Head if left blank).
+                Only users with the <strong>Manager</strong>, Business Head or Main Admin role are listed. Not in the list? Change that person's Role to Manager.
               </div>
-              <div className="form-text">Approves this employee's travel requests and expense claims (Business Head if left blank).</div>
             </div>
             <div className="col-md-4">
               <label className="form-label">Business Head</label>
@@ -366,11 +349,11 @@ const EmployeeMaster = () => {
                   .filter((e) => e.id !== editingId)
                   .map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.employee_name} ({e.employee_code}){e.role !== 'BusinessHead' ? ' — not a Business Head' : ''}
+                      {userOptionLabel(e)}{e.role !== 'BusinessHead' ? ' — not a Business Head' : ''}
                     </option>
                   ))}
               </select>
-              <div className="form-text">Leave on Automatic: the first Business Head above the Reporting Manager is used. Only Business Heads are listed.</div>
+              <div className="form-text">Leave on Automatic: the first Business Head above the Reporting Manager is used. Every user with the Business Head role is listed (active and inactive).</div>
             </div>
 
             <div className="col-md-4">

@@ -5,7 +5,8 @@
 // renderTemplate for the preview). The text comes from the Main
 // Admin's saved version in tbl_email_templates when there is one,
 // otherwise from the built-in default in definitions.js. The logo,
-// header and footer come from tbl_email_layout (or the defaults).
+// header, footer and line colours come from tbl_email_layout (or the
+// defaults).
 //
 // The Main Admin can also STOP an e-mail (tbl_email_template_status,
 // database/scripts/037): a stopped e-mail is simply not sent. Templates
@@ -24,7 +25,6 @@ const { buildEmailHtml, escapeHtml, LOGO_CID } = require('../emailTemplate');
 const { DEFINITIONS, GROUPS, DEFAULT_LAYOUT, getDefinition, triggerText, canDisable } = require('./definitions');
 
 const CACHE_MS = 60 * 1000;
-const ACCOUNT_ACCENT = '#c8102e'; // company red line on account / password e-mails
 const DEFAULT_LOGO_PATH = path.join(__dirname, '..', '..', 'assets', 'logo-web.png');
 const DEFAULT_LOGO_MIME = 'image/png';
 const PREHEADER_LENGTH = 110;
@@ -74,14 +74,29 @@ async function loadFromDb() {
   } catch (error) {
     if (!warnedMissingTables) console.warn('[email templates] Stop / start not available yet (run database/scripts/037):', error.message);
   }
+  // Line colours (038). Missing columns = the built-in colours.
+  let colors = null;
+  try {
+    colors = (await pool.request().query('SELECT account_line_color, line_color FROM tbl_email_layout WHERE id = 1')).recordset[0] || null;
+  } catch (error) {
+    if (!warnedMissingTables) console.warn('[email templates] Line colours not available yet (run database/scripts/038):', error.message);
+  }
   return {
+    colors,
     overrides: new Map(templates.recordset.map((row) => [row.template_key, row])),
     statuses: new Map(statuses.map((row) => [row.template_key, row])),
     layoutRow: layout.recordset[0] || null
   };
 }
 
-function buildLayout(row) {
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+/** A #rrggbb colour, or null (anything else could break the e-mail's style). */
+function validColor(value) {
+  const text = String(value || '').trim();
+  return HEX_COLOR.test(text) ? text.toLowerCase() : null;
+}
+
+function buildLayout(row, colors) {
   const uploadedLogo = row?.logo_data
     ? { data: row.logo_data, mime: row.logo_mime || DEFAULT_LOGO_MIME, name: row.logo_name || 'logo', isDefault: false }
     : null;
@@ -90,6 +105,8 @@ function buildLayout(row) {
     headerHtml: row?.header_html ?? DEFAULT_LAYOUT.headerHtml,
     footerHtml: row?.footer_html ?? DEFAULT_LAYOUT.footerHtml,
     logo: uploadedLogo || readDefaultLogo(),
+    accountLineColor: validColor(colors?.account_line_color) || DEFAULT_LAYOUT.accountLineColor,
+    lineColor: validColor(colors?.line_color) || DEFAULT_LAYOUT.lineColor,
     isCustomized: Boolean(row),
     updatedAt: row?.updated_at || null,
     updatedByName: row?.updated_by_name || null
@@ -99,7 +116,7 @@ function buildLayout(row) {
 async function loadCache() {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache;
 
-  let loaded = { overrides: new Map(), statuses: new Map(), layoutRow: null };
+  let loaded = { overrides: new Map(), statuses: new Map(), layoutRow: null, colors: null };
   try {
     loaded = await loadFromDb();
   } catch (error) {
@@ -108,7 +125,7 @@ async function loadCache() {
       warnedMissingTables = true;
     }
   }
-  cache = { at: Date.now(), overrides: loaded.overrides, statuses: loaded.statuses, layout: buildLayout(loaded.layoutRow) };
+  cache = { at: Date.now(), overrides: loaded.overrides, statuses: loaded.statuses, layout: buildLayout(loaded.layoutRow, loaded.colors) };
   return cache;
 }
 
@@ -206,15 +223,19 @@ function logoDataUri(logo) {
  * @param {Object} vars - placeholder values
  * @param {Object} [options]
  * @param {Object} [options.template] - unsaved subject/heading/bodyHtml (preview)
- * @param {Object} [options.layout] - unsaved showLogo/headerHtml/footerHtml (preview)
+ * @param {Object} [options.layout] - unsaved showLogo/headerHtml/footerHtml/line colours (preview)
  * @param {boolean} [options.forPreview] - logo as a data: URI instead of an attachment
  * @returns {Promise<{subject, html, text, attachments}>}
  */
 async function renderTemplate(key, vars = {}, options = {}) {
   const definition = requireDefinition(key);
-  const saved = await getTemplate(key);
-  const template = { ...saved, ...(options.template || {}) };
-  const layout = { ...(await getLayout()), ...(options.layout || {}) };
+  const savedTemplate = await getTemplate(key);
+  const template = { ...savedTemplate, ...(options.template || {}) };
+  const saved = { ...(await getLayout()) };
+  const unsaved = { ...(options.layout || {}) };
+  // Only a valid colour may replace the saved one.
+  ['accountLineColor', 'lineColor'].forEach((k) => { if (!validColor(unsaved[k])) delete unsaved[k]; });
+  const layout = { ...saved, ...unsaved };
 
   const values = { year: new Date().getFullYear(), ...vars };
   const bodyHtml = addInlineSpacing(sanitizeHtml(fillPlaceholders(template.bodyHtml, values, true)));
@@ -230,7 +251,7 @@ async function renderTemplate(key, vars = {}, options = {}) {
     heading,
     bodyHtml,
     cta: validCta,
-    accentColor: definition.group === GROUPS.ACCOUNT ? ACCOUNT_ACCENT : undefined,
+    accentColor: definition.group === GROUPS.ACCOUNT ? layout.accountLineColor : layout.lineColor,
     layout: {
       logoSrc: showLogo ? (options.forPreview ? logoDataUri(layout.logo) : `cid:${LOGO_CID}`) : null,
       headerHtml: addInlineSpacing(sanitizeHtml(fillPlaceholders(layout.headerHtml, values, true))),
@@ -330,7 +351,7 @@ function layoutRequest(pool, userId) {
   return request;
 }
 
-async function saveLayout({ showLogo, headerHtml, footerHtml }, userId) {
+async function saveLayout({ showLogo, headerHtml, footerHtml, accountLineColor, lineColor }, userId) {
   const request = layoutRequest(await connectDB(), userId);
   request.input('showLogo', sql.Bit, Boolean(showLogo));
   request.input('header', sql.NVarChar(sql.MAX), sanitizeHtml(headerHtml));
@@ -341,6 +362,14 @@ async function saveLayout({ showLogo, headerHtml, footerHtml }, userId) {
     WHERE id = 1;
   `);
   invalidateCache();
+  if (accountLineColor !== undefined || lineColor !== undefined) {
+    // Separate query: fails with "Invalid column name" until 038 is run.
+    const colors = (await connectDB()).request();
+    colors.input('accountLine', sql.VarChar(7), validColor(accountLineColor));
+    colors.input('line', sql.VarChar(7), validColor(lineColor));
+    await colors.query('UPDATE tbl_email_layout SET account_line_color = @accountLine, line_color = @line WHERE id = 1');
+    invalidateCache();
+  }
 }
 
 /** Uploaded logo; pass null to go back to the built-in logo. */
@@ -357,7 +386,7 @@ async function saveLogo(file, userId) {
   invalidateCache();
 }
 
-/** Header, footer, logo and "show logo" back to the built-in defaults. */
+/** Header, footer, logo, line colours and "show logo" back to the built-in defaults. */
 async function resetLayout() {
   await (await connectDB()).request().query('DELETE FROM tbl_email_layout WHERE id = 1');
   invalidateCache();
@@ -380,5 +409,6 @@ module.exports = {
   saveLayout,
   saveLogo,
   resetLayout,
-  logoDataUri
+  logoDataUri,
+  validColor
 };

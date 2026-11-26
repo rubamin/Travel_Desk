@@ -136,18 +136,17 @@ const getEmployeeDropdown = async (req, res) => {
     request.input('role', sql.NVarChar, role || null);
     request.input('includeId', sql.Int, includeId);
 
-    const managerFilter = managersOnly
-      ? `AND (e.role IN ('BusinessHead', 'MainAdmin')
-           OR EXISTS (SELECT 1 FROM tbl_employees r
-                      WHERE r.reporting_manager_id = e.id AND r.id <> e.id AND r.is_active = 1))`
-      : '';
+    // Reporting Manager list: only the Manager, Business Head and Main
+    // Admin roles. Active AND inactive users are listed (with is_active,
+    // the screen shows the status); active ones first.
+    const managerFilter = managersOnly ? "AND e.role IN ('Manager', 'BusinessHead', 'MainAdmin')" : '';
 
     const result = await request.query(`
-      SELECT e.id, e.employee_code, e.employee_name, e.role
+      SELECT e.id, e.employee_code, e.employee_name, e.role, e.is_active
       FROM tbl_employees e
-      WHERE (e.is_active = 1 AND (@role IS NULL OR e.role = @role) ${managerFilter})
+      WHERE ((@role IS NULL OR e.role = @role) ${managerFilter})
          OR e.id = @includeId
-      ORDER BY e.employee_name
+      ORDER BY e.is_active DESC, e.employee_name
     `);
 
     return res.status(200).json({ rows: result.recordset });
@@ -190,7 +189,8 @@ async function validateBusinessHead(businessHeadId, selfId = null) {
     'SELECT employee_name, role, is_active FROM tbl_employees WHERE id = @id'
   )).recordset[0];
   if (!row) return 'The selected Business Head does not exist.';
-  if (!row.is_active) return `${row.employee_name} is inactive and cannot be a Business Head.`;
+  // An inactive Business Head may be saved (the screen shows the status);
+  // their approvals wait until they are activated.
   if (row.role !== 'BusinessHead') {
     return `${row.employee_name} does not have the Business Head role — only Business Heads can be set as Business Head.`;
   }

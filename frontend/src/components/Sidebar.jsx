@@ -1,7 +1,8 @@
 import React, { useLayoutEffect } from 'react';
 import {
   LayoutDashboard, Plane, CheckCircle2, Route, ClipboardCheck,
-  Users, Building2, MapPinned, ClipboardList, BedDouble, ListChecks, ShieldCheck, Wallet, GitBranch, Mail, PanelLeftClose, PanelLeftOpen, DatabaseZap
+  Users, Building2, MapPinned, ClipboardList, BedDouble, ListChecks, ShieldCheck, Wallet, GitBranch, Mail, PanelLeftClose, PanelLeftOpen, DatabaseZap,
+  FlaskConical
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NavLink } from 'react-router-dom';
@@ -11,16 +12,18 @@ import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 // src/utils/rbac.js (Employee, BusinessHead, HRAdmin, MainAdmin, Finance).
 // `managers: true` links are also shown to anyone who is a Reporting
 // Manager (someone reports to them), whatever their role.
-const ALL_ROLES = ['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance'];
+const ALL_ROLES = ['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance'];
 const NAV_LINKS = [
   { label: 'Dashboard', path: '/', icon: LayoutDashboard, roles: ALL_ROLES },
   { label: 'Travel Request', path: '/travel-request', icon: Plane, roles: ALL_ROLES },
   { label: 'My Requests', path: '/requests', icon: ListChecks, roles: ALL_ROLES },
   // Hidden while the expense module is off (utils/features.js).
   ...(EXPENSE_MODULE_ENABLED ? [{ label: 'Finance Claims', path: '/finance/claims', icon: Wallet, roles: ['Finance', 'MainAdmin'] }] : []),
-  { label: 'Approvals', path: '/approvals', icon: CheckCircle2, roles: ['BusinessHead', 'HRAdmin', 'MainAdmin'], managers: true },
+  { label: 'Approvals', path: '/approvals', icon: CheckCircle2, roles: ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'], managers: true },
   { label: 'Admin Routing', path: '/admin-routing', icon: Route, roles: ['HRAdmin', 'MainAdmin'] },
-  { label: 'Booking Management', path: '/booking-management', icon: ClipboardCheck, roles: ['HRAdmin', 'MainAdmin'] }
+  { label: 'Booking Management', path: '/booking-management', icon: ClipboardCheck, roles: ['HRAdmin', 'MainAdmin'] },
+  // Optional local-only UAT kit (frontend/src/uat is gitignored): shown only where that folder exists.
+  ...(Object.keys(import.meta.glob('../uat/UatTesting.jsx')).length ? [{ label: 'UAT Testing', path: '/uat', icon: FlaskConical, roles: ALL_ROLES }] : [])
 ];
 
 // MainAdmin-only master-data modules, shown as their own section.

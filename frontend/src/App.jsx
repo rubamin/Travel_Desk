@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap/dist/js/bootstrap.bundle.min.js';
@@ -42,6 +42,12 @@ import TravelPolicy from './pages/admin/TravelPolicy';
 import ApprovalWorkflow from './pages/admin/ApprovalWorkflow';
 import EmailTemplates from './pages/admin/EmailTemplates';
 import DataTools from './pages/admin/DataTools';
+
+// Optional local-only UAT kit (frontend/src/uat is gitignored). When the
+// folder is missing (other machines / production) this is null and the
+// /uat route is not added.
+const uatLoader = import.meta.glob('./uat/UatTesting.jsx')['./uat/UatTesting.jsx'];
+const UatTesting = uatLoader ? lazy(uatLoader) : null;
 
 const SIDEBAR_COLLAPSED_KEY = 'td_sidebar_collapsed';
 const MOBILE_QUERY = '(max-width: 767.98px)';
@@ -227,7 +233,7 @@ const App = () => {
             <Route
               path="/hr/requests/:id/quotations"
               element={
-                <ProtectedRoute allow={['HRAdmin', 'MainAdmin', 'BusinessHead', 'Employee', 'Finance']}>
+                <ProtectedRoute allow={['HRAdmin', 'MainAdmin', 'BusinessHead', 'Employee', 'Manager', 'Finance']}>
                   <AppLayout>
                     <QuotationComparison />
                   </AppLayout>
@@ -309,7 +315,7 @@ const App = () => {
             <Route
               path="/approvals"
               element={
-                <ProtectedRoute allow={['Employee', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance']}>
+                <ProtectedRoute allow={['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance']}>
                   <AppLayout>
                     <ApprovalInbox />
                   </AppLayout>
@@ -418,6 +424,21 @@ const App = () => {
                 </ProtectedRoute>
               }
             />
+
+            {UatTesting && (
+              <Route
+                path="/uat"
+                element={
+                  <ProtectedRoute>
+                    <AppLayout>
+                      <Suspense fallback={<p className="p-4 text-muted">Loading…</p>}>
+                        <UatTesting />
+                      </Suspense>
+                    </AppLayout>
+                  </ProtectedRoute>
+                }
+              />
+            )}
 
             {/* Any other address (unknown page / no access) -> Dashboard
                 (Login first when signed out — ProtectedRoute on "/"). */}

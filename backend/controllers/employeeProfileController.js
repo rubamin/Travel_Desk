@@ -1,7 +1,7 @@
 const { sql, connectDB } = require('../config/db');
 const { getEmployeeProfileById } = require('../utils/employeeProfile');
 const { ageSql } = require('../utils/age');
-const { canBookOnBehalf, allowedOnBehalfTargetRoles, GROUP_APPROVER_SQL } = require('../utils/rbac');
+const { canBookOnBehalf, allowedOnBehalfTargetRoles, GROUP_APPROVER_SQL, ROLES } = require('../utils/rbac');
 const {
   SAVED_DOCUMENT_TYPES,
   getSavedDocumentsForUser,
@@ -64,7 +64,12 @@ const getEmployeeProfile = async (req, res) => {
  */
 const searchEmployees = async (req, res) => {
   const q = (req.query.q || '').trim();
-  const purpose = ['onbehalf', 'traveler', 'approver'].includes(req.query.purpose) ? req.query.purpose : 'onbehalf';
+  const purpose = ['onbehalf', 'traveler', 'approver', 'admin'].includes(req.query.purpose) ? req.query.purpose : 'onbehalf';
+  // admin: Main Admin screens (Approval Workflow): every employee, active
+  // AND inactive, with is_active so the picker shows the status.
+  if (purpose === 'admin' && req.user.role !== ROLES.MAIN_ADMIN) {
+    return res.status(403).json({ message: 'Only the Main Admin can search all employees.' });
+  }
 
   if (q.length < 2) {
     return res.status(200).json({ rows: [] });
@@ -92,13 +97,13 @@ const searchEmployees = async (req, res) => {
 
     const result = await request.query(`
       SELECT TOP 20 id, employee_code, employee_name, name_as_per_aadhaar, official_email, mobile_number, designation, department, role,
-             ${ageSql('date_of_birth')} AS age_years
+             is_active, ${ageSql('date_of_birth')} AS age_years
       FROM tbl_employees
-      WHERE is_active = 1
+      WHERE ${purpose === 'admin' ? '1 = 1' : 'is_active = 1'}
         ${roleClause}
         ${selfClause}
         AND (employee_name LIKE @searchLike OR employee_code LIKE @searchLike OR official_email LIKE @searchLike)
-      ORDER BY employee_name
+      ORDER BY is_active DESC, employee_name
     `);
 
     return res.status(200).json({ rows: result.recordset });

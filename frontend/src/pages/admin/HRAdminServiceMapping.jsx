@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../services/api';
-import { roleLabel } from '../../utils/rbac';
+import { roleLabel, userOptionLabel } from '../../utils/rbac';
 import MultiCheckSelect from '../../components/common/MultiCheckSelect';
 import { isoDateToDisplay } from '../../utils/dateFormat';
 import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
@@ -264,11 +264,11 @@ const HRAdminServiceMapping = () => {
               <label className="form-label mt-3">Responsible Person</label>
               <select className="form-select" value={form.user_id} onChange={handleUserChange} required disabled={!form.service_type}>
                 <option value="">— Select —</option>
-                {roleUsers.map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
+                {roleUsers.map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
               </select>
               {form.service_type && roleUsers.length === 0 && (
                 <div className="form-text text-warning">
-                  No active {roleLabel(neededRole)} users — set the role in Employee Master first.
+                  No {roleLabel(neededRole)} users — set the role in Employee Master first.
                 </div>
               )}
 
@@ -315,7 +315,7 @@ const HRAdminServiceMapping = () => {
                     <option value="">— None —</option>
                     {users
                       .filter((u) => u.role === selectedUser?.role && String(u.id) !== String(form.user_id))
-                      .map((u) => <option key={u.id} value={u.id}>{u.employee_name} ({u.employee_code})</option>)}
+                      .map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
                   </select>
                 </div>
               </div>

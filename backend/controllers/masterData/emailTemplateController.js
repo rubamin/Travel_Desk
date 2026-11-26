@@ -24,7 +24,8 @@ const {
   saveLayout,
   saveLogo,
   resetLayout,
-  logoDataUri
+  logoDataUri,
+  validColor
 } = require('../../utils/emailTemplates');
 
 const SUBJECT_MAX = 300;
@@ -86,17 +87,27 @@ function layoutInput(body) {
   return {
     showLogo: body?.showLogo !== false,
     headerHtml: String(body?.headerHtml ?? ''),
-    footerHtml: String(body?.footerHtml ?? '')
+    footerHtml: String(body?.footerHtml ?? ''),
+    // Not sent = keep the saved colour; '' = back to the built-in colour.
+    accountLineColor: body?.accountLineColor === undefined ? undefined : String(body.accountLineColor || ''),
+    lineColor: body?.lineColor === undefined ? undefined : String(body.lineColor || '')
   };
+}
+
+/** A colour that was sent but is not #rrggbb (empty = default is fine). */
+function badColor(input) {
+  return ['accountLineColor', 'lineColor'].some((k) => input[k] && !validColor(input[k]));
 }
 
 function sendServerError(res, error, what) {
   console.error(`Email templates: failed to ${what}:`, error);
   const tablesMissing = /Invalid object name 'tbl_email_(templates|layout)'/i.test(error?.message || '');
+  const colorsMissing = /Invalid column name '(account_)?line_color'/i.test(error?.message || '');
+  let message = `Server error while trying to ${what}.`;
+  if (tablesMissing) message = 'E-mail templates are not set up in the database yet: run database/scripts/036_email_templates.sql.';
+  else if (colorsMissing) message = 'Header and footer saved, but the line colours need database/scripts/038_email_line_colors.sql to be run first.';
   return res.status(500).json({
-    message: tablesMissing
-      ? 'E-mail templates are not set up in the database yet: run database/scripts/036_email_templates.sql.'
-      : `Server error while trying to ${what}.`
+    message
   });
 }
 
@@ -263,7 +274,15 @@ async function layoutResponse() {
     isCustomized: layout.isCustomized,
     updatedAt: layout.updatedAt,
     updatedByName: layout.updatedByName,
-    defaults: { showLogo: DEFAULT_LAYOUT.showLogo, headerHtml: DEFAULT_LAYOUT.headerHtml, footerHtml: DEFAULT_LAYOUT.footerHtml }
+    accountLineColor: layout.accountLineColor,
+    lineColor: layout.lineColor,
+    defaults: {
+      showLogo: DEFAULT_LAYOUT.showLogo,
+      headerHtml: DEFAULT_LAYOUT.headerHtml,
+      footerHtml: DEFAULT_LAYOUT.footerHtml,
+      accountLineColor: DEFAULT_LAYOUT.accountLineColor,
+      lineColor: DEFAULT_LAYOUT.lineColor
+    }
   };
 }
 
@@ -282,10 +301,11 @@ const updateLayout = async (req, res) => {
   if (input.headerHtml.length > HTML_MAX || input.footerHtml.length > HTML_MAX) {
     return res.status(400).json({ message: 'The header or footer is too long.' });
   }
+  if (badColor(input)) return res.status(400).json({ message: 'Choose the line colours with the colour picker (format #rrggbb).' });
   try {
     await saveLayout(input, req.user.userId);
-    await recordAudit(null, req.user.userId, AUDIT.LAYOUT_UPDATED, null, 'header/footer');
-    return res.json({ message: 'Header and footer saved. Every e-mail uses them from now on.', layout: await layoutResponse() });
+    await recordAudit(null, req.user.userId, AUDIT.LAYOUT_UPDATED, null, 'header/footer/line colours');
+    return res.json({ message: 'Header, footer and line colours saved. Every e-mail uses them from now on.', layout: await layoutResponse() });
   } catch (error) {
     return sendServerError(res, error, 'save the header and footer');
   }
@@ -319,7 +339,7 @@ const restoreLayoutDefault = async (req, res) => {
   try {
     await resetLayout();
     await recordAudit(null, req.user.userId, AUDIT.LAYOUT_UPDATED, null, 'reset to default');
-    return res.json({ message: 'Logo, header and footer are back to the defaults.', layout: await layoutResponse() });
+    return res.json({ message: 'Logo, header, footer and line colours are back to the defaults.', layout: await layoutResponse() });
   } catch (error) {
     return sendServerError(res, error, 'restore the default layout');
   }

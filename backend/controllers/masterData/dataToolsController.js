@@ -62,6 +62,32 @@ const clear = async (req, res) => {
   }
 };
 
+/**
+ * POST /api/admin/data-tools/:module/tables/:table/clear
+ * Body: { confirm: 'DELETE', resetIds: bool }  (no backup is taken)
+ */
+const clearOneTable = async (req, res) => {
+  const { confirm, resetIds = false } = req.body || {};
+  if (confirm !== CONFIRM_WORDS.clear) {
+    return res.status(400).json({ message: `Type ${CONFIRM_WORDS.clear} to confirm.` });
+  }
+  const { module: key, table } = req.params;
+  try {
+    const result = await dataTools.clearTable(key, table, { resetIds: Boolean(resetIds) });
+    const deleted = total(result.deleted);
+    const detail = Object.entries(result.deleted).map(([t, n]) => `${t}: ${n}`).join(', ');
+    await recordAudit(null, req.user.userId, 'DataToolsClear', null,
+      `${key} / ${table}: deleted ${deleted} row(s) (${detail})${resetIds ? ', IDs reset' : ''}`).catch(() => {});
+    const parts = [`${table}: ${deleted} row(s) deleted`];
+    if (result.tables.length > 1) parts.push(`also emptied ${result.tables.filter((t) => t !== table).join(', ')}`);
+    if (resetIds) parts.push('new IDs start from 1');
+    if (result.unlinked.length) parts.push(`links cleared in ${[...new Set(result.unlinked)].join(', ')}`);
+    return res.json({ message: `${parts.join('; ')}.`, result });
+  } catch (error) {
+    return sendError(res, error, 'clear the table');
+  }
+};
+
 /** POST /api/admin/data-tools/:module/restore  Body: { confirm: 'RESTORE' } */
 const restore = async (req, res) => {
   if (req.body?.confirm !== CONFIRM_WORDS.restore) {
@@ -77,4 +103,4 @@ const restore = async (req, res) => {
   }
 };
 
-module.exports = { getOverview, backup, clear, restore };
+module.exports = { getOverview, backup, clear, clearOneTable, restore };

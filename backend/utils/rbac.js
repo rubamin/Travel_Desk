@@ -15,6 +15,10 @@ const ROLES = Object.freeze({
   // by the traveler's REPORTING MANAGER (falling back to their Business
   // Head) — whoever that is, whatever their role.
   EMPLOYEE: 'Employee',
+  // Manager: an employee who can be chosen as someone's Reporting
+  // Manager (Employee Master lists only Manager / Business Head / Main
+  // Admin there). Same rights as Employee, plus the Approvals inbox.
+  MANAGER: 'Manager',
   BUSINESS_HEAD: 'BusinessHead',
   HR_ADMIN: 'HRAdmin',
   MAIN_ADMIN: 'MainAdmin',
@@ -29,6 +33,7 @@ const ROLES = Object.freeze({
 // that live in tbl_employees). Vendor is intentionally excluded.
 const LOGIN_ROLES = Object.freeze([
   ROLES.EMPLOYEE,
+  ROLES.MANAGER,
   ROLES.BUSINESS_HEAD,
   ROLES.HR_ADMIN,
   ROLES.MAIN_ADMIN,
@@ -99,12 +104,13 @@ function allowedGroupApproverRoles() {
 }
 
 /** SQL condition (on employee alias `e`) for "may be picked as a Group Booking approver". */
-const GROUP_APPROVER_SQL = (alias = 'e') => `(${alias}.role IN ('BusinessHead', 'MainAdmin')
+const GROUP_APPROVER_SQL = (alias = 'e') => `(${alias}.role IN ('Manager', 'BusinessHead', 'MainAdmin')
   OR EXISTS (SELECT 1 FROM tbl_employees rpt WHERE rpt.reporting_manager_id = ${alias}.id AND rpt.is_active = 1))`;
 
 // Display names (match frontend/src/utils/rbac.js ROLE_LABELS).
 const ROLE_LABELS = Object.freeze({
   [ROLES.EMPLOYEE]: 'Employee',
+  [ROLES.MANAGER]: 'Manager',
   [ROLES.BUSINESS_HEAD]: 'Business Head',
   [ROLES.HR_ADMIN]: 'Admin / HR',
   [ROLES.MAIN_ADMIN]: 'Main Admin',
@@ -118,7 +124,9 @@ const ROLE_ALIASES = Object.freeze({
   admin: ROLES.HR_ADMIN,
   adminhr: ROLES.HR_ADMIN,
   md: ROLES.MAIN_ADMIN,
-  bh: ROLES.BUSINESS_HEAD
+  bh: ROLES.BUSINESS_HEAD,
+  reportingmanager: ROLES.MANAGER,
+  rm: ROLES.MANAGER
 });
 
 const roleKey = (value) => String(value || '').toLowerCase().replace(/[^a-z]/g, '');

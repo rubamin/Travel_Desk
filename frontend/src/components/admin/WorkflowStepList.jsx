@@ -113,13 +113,13 @@ const StepList = ({ title, help, steps, onChange, endLabel, label, onPickUser, e
           <div className="mt-2">
             <EmployeeTypeahead
               key={pickerKey}
-              purpose="traveler"
+              purpose="admin"
               placeholder="Search the person who must approve..."
               onSelect={(emp) => setPickedUser(emp)}
             />
             <div className="form-text">
               {pickedUser
-                ? <>Selected: <strong>{pickedUser.employee_name} ({pickedUser.employee_code})</strong> — click Add step.</>
+                ? <>Selected: <strong>{pickedUser.employee_name} ({pickedUser.employee_code}){pickedUser.is_active === false ? ' - Inactive' : ''}</strong> — click Add step.</>
                 : 'This one person approves at this step (skipped on their own trip).'}
             </div>
           </div>
