@@ -1,3 +1,5 @@
+const { readColumnFilters } = require('./columnFilters');
+
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
@@ -16,14 +18,30 @@ function parsePagination(query = {}) {
   return { page, pageSize, offset: (page - 1) * pageSize };
 }
 
-function buildPaginatedResponse({ page, pageSize, totalCount, rows }) {
+/**
+ * True when the list is narrowed by the search box, a status drop-down
+ * (`extraKeys`) or any allowed column filter. Only then does an endpoint
+ * need the extra "unfiltered" COUNT(*) for the table footer
+ * ("12 matching records (filtered from 45 total)").
+ */
+function hasListFilters(query = {}, filterColumns = {}, extraKeys = ['search']) {
+  const extraActive = extraKeys.some((key) => String(query[key] ?? '').trim() !== '');
+  return extraActive || Object.keys(readColumnFilters(query, filterColumns)).length > 0;
+}
+
+/**
+ * `unfilteredCount` (optional) = rows the user could see with no search /
+ * status / column filter. Defaults to totalCount so every response has it.
+ */
+function buildPaginatedResponse({ page, pageSize, totalCount, rows, unfilteredCount }) {
   return {
     page,
     pageSize,
     totalCount,
+    unfilteredCount: unfilteredCount ?? totalCount,
     totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
     rows
   };
 }
 
-module.exports = { parsePagination, buildPaginatedResponse };
+module.exports = { parsePagination, buildPaginatedResponse, hasListFilters };

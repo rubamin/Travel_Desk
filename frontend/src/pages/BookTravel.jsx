@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import api from '../services/api';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import api, { API_BASE_URL } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import EmployeeTypeahead from '../components/booking/EmployeeTypeahead';
 import JourneyLegForm from '../components/booking/JourneyLegForm';
@@ -227,7 +227,7 @@ const BookTravel = () => {
     if (!user?.userId) return;
     api.get(`/employees/${user.userId}/profile`).then((response) => {
       setSelfProfile(response.data.profile);
-      setForm((prev) => (prev.booking_for === 'Self' || prev.booking_for === 'Group' ? { ...prev, profit_center: response.data.profile.profit_center || '' } : prev));
+      setForm((prev) => (prev.booking_for === 'Self' || prev.booking_for === 'Group' ? { ...prev, profit_center: prev.profit_center || response.data.profile.profit_center || '' } : prev));
     }).catch(() => {});
   }, [user]);
 
@@ -516,9 +516,180 @@ const BookTravel = () => {
       special_requirement_amount: isInternational ? (form.special_requirement_amount || null) : null,
       business_justification: form.business_justification || null,
       use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0),
+      // Submitting a saved draft fills in that same request (same ID).
+      draft_id: draftId || null,
       isDraft
     };
   };
+
+  // ------------------------------------------------------------------
+  // Drafts: "Save as Draft" works on every step, even with details still
+  // missing — the whole form (and the step) is saved and comes back
+  // exactly as it was. While typing, the form is also kept in this
+  // browser (instant restore after a refresh) and auto-saved as a Draft
+  // on the server a few seconds after a change and whenever the user
+  // leaves the page (Back, another menu, refresh, closing the tab).
+  // Files picked here can't be kept in a draft — they are attached again.
+  // ------------------------------------------------------------------
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [draftId, setDraftId] = useState(null);
+  const [draftSavedAt, setDraftSavedAt] = useState(null);
+  const [draftNotice, setDraftNotice] = useState(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const dirtyRef = useRef(false);
+  // True only once the restored / fresh form is on screen: nothing is
+  // auto-saved before that (it would save the empty starting form).
+  const readyRef = useRef(false);
+  const lastSavedRef = useRef('');
+  const latestRef = useRef({});
+  const localKey = user?.userId ? `td_book_draft_${user.userId}` : null;
+
+  const snapshot = (f, st) => JSON.stringify({ step: st, form: f });
+  latestRef.current = { form, step, draftId, localKey, result, submitting };
+
+  const clearLocalDraft = useCallback(() => {
+    dirtyRef.current = false;
+    lastSavedRef.current = '';
+    try { if (localKey) localStorage.removeItem(localKey); } catch (e) { /* storage blocked */ }
+  }, [localKey]);
+
+  const newClientKey = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `k${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
+
+  const startNewBooking = () => {
+    clearLocalDraft();
+    setDraftId(null);
+    setDraftSavedAt(null);
+    setDraftNotice(null);
+    setForm({ ...initialFormState, client_key: newClientKey(), profit_center: selfProfile?.profit_center || '' });
+    setStep(1);
+    setAadhaarFiles([]);
+    setExtraFiles([]);
+    setPassportFiles([]);
+    setError('');
+    if (searchParams.get('draft')) setSearchParams({}, { replace: true });
+  };
+
+  // Restore: ?draft=<id> (Continue Booking) from the server; otherwise
+  // the unfinished form kept in this browser.
+  useEffect(() => {
+    if (!localKey) return undefined;
+    let cancelled = false;
+    const apply = (saved, id, savedAt, note) => {
+      if (cancelled) return;
+      setForm({ ...initialFormState, ...saved.form, client_key: saved.form?.client_key || newClientKey() });
+      setStep(Number(saved.step) || 1);
+      setDraftId(id || null);
+      setDraftSavedAt(savedAt || null);
+      setDraftNotice(note);
+      lastSavedRef.current = id ? snapshot(saved.form, Number(saved.step) || 1) : '';
+    };
+    const fromServer = (id, note) => api.get(`/requests/${id}/draft-form`).then((r) => {
+      apply({ form: r.data.form, step: r.data.step }, r.data.requestId, r.data.savedAt, note);
+    });
+
+    (async () => {
+      const urlDraft = Number(searchParams.get('draft')) || null;
+      let local = null;
+      try { local = JSON.parse(localStorage.getItem(localKey) || 'null'); } catch (e) { local = null; }
+      try {
+        if (urlDraft) {
+          await fromServer(urlDraft, `Continuing draft #${urlDraft}.`);
+        } else if (local?.form) {
+          if (local.draftId) {
+            await fromServer(local.draftId, `Your unfinished booking (draft #${local.draftId}) was restored.`);
+          } else {
+            apply(local, null, local.savedAt, 'Your unfinished booking was restored.');
+            if (!cancelled) dirtyRef.current = true; // not on the server yet — save it
+          }
+        } else {
+          setForm((prev) => ({ ...prev, client_key: prev.client_key || newClientKey() }));
+        }
+      } catch (e) {
+        // Draft deleted / submitted meanwhile: start clean.
+        try { localStorage.removeItem(localKey); } catch (err) { /* ignore */ }
+        if (urlDraft) setError(e.response?.data?.message || 'Could not open that draft.');
+        setForm((prev) => ({ ...prev, client_key: prev.client_key || newClientKey() }));
+      } finally {
+        if (!cancelled) setDraftReady(true);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localKey]);
+
+  useEffect(() => { readyRef.current = draftReady; }, [draftReady]);
+
+  // Keep the unfinished form in this browser on every change.
+  useEffect(() => {
+    if (!draftReady || !localKey || !dirtyRef.current || result) return;
+    try {
+      localStorage.setItem(localKey, JSON.stringify({ form, step, draftId, savedAt: new Date().toISOString() }));
+    } catch (e) { /* storage full / blocked */ }
+  }, [form, step, draftId, draftReady, localKey, result]);
+
+  const saveDraft = useCallback(async ({ silent = false } = {}) => {
+    const cur = latestRef.current;
+    const snap = snapshot(cur.form, cur.step);
+    if (silent && (!readyRef.current || !cur.form?.client_key || !dirtyRef.current || snap === lastSavedRef.current || cur.result || cur.submitting)) return;
+    if (!silent) { setError(''); setSavingDraft(true); }
+    try {
+      const r = await api.put('/requests/draft-form', { draftId: cur.draftId, step: cur.step, form: cur.form });
+      lastSavedRef.current = snap;
+      setDraftId(r.data.requestId);
+      setDraftSavedAt(r.data.savedAt);
+      try { if (cur.localKey) localStorage.setItem(cur.localKey, JSON.stringify({ form: cur.form, step: cur.step, draftId: r.data.requestId, savedAt: r.data.savedAt })); } catch (e) { /* ignore */ }
+      if (!silent) {
+        setDraftNotice(`Saved as draft #${r.data.requestId}. You can continue it any time from My Requests → open the request → Continue Booking.`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } catch (err) {
+      if (!silent) setError(err.response?.data?.message || 'Could not save the draft.');
+      // Draft deleted / submitted somewhere else: next save makes a new one.
+      if ([403, 404, 409].includes(err.response?.status)) setDraftId(null);
+    } finally {
+      if (!silent) setSavingDraft(false);
+    }
+  }, []);
+
+  // Auto-save on the server 5 seconds after the last change.
+  useEffect(() => {
+    if (!draftReady || !dirtyRef.current || result) return undefined;
+    const t = setTimeout(() => saveDraft({ silent: true }), 5000);
+    return () => clearTimeout(t);
+  }, [form, step, draftReady, result, saveDraft]);
+
+  // Leaving the page: refresh / close tab (keepalive request survives the
+  // page going away) and moving to another screen inside the app.
+  useEffect(() => {
+    const flushOnUnload = () => {
+      const cur = latestRef.current;
+      const snap = snapshot(cur.form, cur.step);
+      if (!readyRef.current || !cur.form?.client_key || !dirtyRef.current || snap === lastSavedRef.current || cur.result || cur.submitting) return;
+      const token = localStorage.getItem('td_token');
+      if (!token) return;
+      try {
+        fetch(`${API_BASE_URL}/requests/draft-form`, {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ draftId: cur.draftId, step: cur.step, form: cur.form })
+        }).catch(() => {});
+        lastSavedRef.current = snap;
+      } catch (e) { /* page is closing */ }
+    };
+    window.addEventListener('pagehide', flushOnUnload);
+    window.addEventListener('beforeunload', flushOnUnload);
+    return () => {
+      window.removeEventListener('pagehide', flushOnUnload);
+      window.removeEventListener('beforeunload', flushOnUnload);
+      saveDraft({ silent: true }); // unmount = navigated away inside the app
+      readyRef.current = false;
+    };
+  }, [saveDraft]);
+
+  // Any typing / clicking inside the form marks it as changed.
+  const markDirty = () => { if (draftReady) dirtyRef.current = true; };
 
   const handleSubmit = async (isDraft = false) => {
     setError('');
@@ -563,6 +734,7 @@ const BookTravel = () => {
       const response = await api.post('/requests', formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
+      clearLocalDraft();
       setResult(response.data);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to submit travel request.');
@@ -589,7 +761,7 @@ const BookTravel = () => {
         </button>
         <button
           className="btn btn-outline-secondary ms-2"
-          onClick={() => { setResult(null); setForm({ ...initialFormState, profit_center: selfProfile?.profit_center || '' }); setStep(1); setAadhaarFiles([]); setExtraFiles([]); setPassportFiles([]); }}
+          onClick={() => { setResult(null); startNewBooking(); }}
           type="button"
         >
           Book Another
@@ -613,9 +785,20 @@ const BookTravel = () => {
         ))}
       </ul>
 
+      {draftNotice && (
+        <div className="alert alert-info d-flex flex-wrap align-items-center gap-2">
+          <span className="me-auto">
+            {draftNotice}
+            {(aadhaarFiles.length + extraFiles.length + passportFiles.length) === 0 && ' Files are not kept in a draft — attach them again before you submit.'}
+          </span>
+          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={startNewBooking}>Start a new booking instead</button>
+          <button type="button" className="btn-close" aria-label="Close" onClick={() => setDraftNotice(null)} />
+        </div>
+      )}
+
       {error && <div className="alert alert-danger">{error}</div>}
 
-      <div className="card shadow-sm border-0 p-4">
+      <div className="card shadow-sm border-0 p-4" onChangeCapture={markDirty} onClickCapture={markDirty}>
         {/* Step 1 — Booking For */}
         {step === 1 && (
           <div className="row g-3">
@@ -1085,13 +1268,19 @@ const BookTravel = () => {
         )}
 
         <div className="d-flex justify-content-between align-items-start mt-4 pt-3 border-top">
-          <button className="btn btn-outline-secondary" type="button" onClick={goBack} disabled={step === 1}>Back</button>
-          <div className="d-flex gap-2">
-            {step === totalSteps && (
-              <button className="btn btn-outline-secondary" type="button" disabled={submitting} onClick={() => handleSubmit(true)}>
-                Save as Draft
-              </button>
+          <div>
+            <button className="btn btn-outline-secondary" type="button" onClick={goBack} disabled={step === 1}>Back</button>
+            {draftId && (
+              <div className="small text-muted mt-1">
+                Draft #{draftId}{draftSavedAt ? ` · saved ${formatTime(draftSavedAt)}` : ''}
+              </div>
             )}
+          </div>
+          <div className="d-flex gap-2 align-items-start">
+            <button className="btn btn-outline-secondary" type="button" disabled={submitting || savingDraft} onClick={() => saveDraft()}
+              title="Save what you have entered so far — missing details can be filled in later">
+              {savingDraft ? 'Saving...' : 'Save as Draft'}
+            </button>
             {step < totalSteps ? (
               <div className="text-end">
                 <button className="btn btn-primary" type="button" onClick={goNext} disabled={step === 1 && !canGoNextFromStep1}>Next</button>

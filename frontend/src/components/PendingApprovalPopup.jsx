@@ -99,11 +99,12 @@ const PendingApprovalPopup = () => {
                   <div className="table-responsive">
                     <table className="table table-sm align-middle mb-0">
                       <thead>
-                        <tr><th>Request</th><th>Traveler</th><th>For</th><th>Total Amount (including GST + Services)</th><th>Policy limit</th><th /></tr>
+                        <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Total Amount (including GST + Services)</th><th>Policy limit</th><th /></tr>
                       </thead>
                       <tbody>
-                        {deviations.map((d) => (
+                        {deviations.map((d, index) => (
                           <tr key={d.quote_id}>
+                            <td className="text-muted">{index + 1}</td>
                             <td>#{d.request_id}</td>
                             <td>{d.traveler_name || '—'}</td>
                             <td>{d.service}</td>

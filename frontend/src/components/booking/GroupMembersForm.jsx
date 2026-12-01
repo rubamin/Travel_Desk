@@ -235,7 +235,7 @@ export const GroupTravelerDetails = ({ requestType, requester, onRequesterChange
         <table className="table table-sm align-middle mb-0">
           <thead>
             <tr>
-              <th style={{ width: '2.5rem' }}>#</th>
+              <th style={{ width: '4rem' }}>Sr. No</th>
               <th style={{ minWidth: '11rem' }}>Traveler</th>
               {isTrain && <th style={{ width: '6rem' }}>Age {req}</th>}
               {isTrain && <th style={{ minWidth: '12rem' }}>Name as per Aadhaar {req}</th>}

@@ -60,7 +60,7 @@ const QuoteRequestDetails = ({ details, service }) => {
     table = (
       <DetailsTable
         label="Hotel Stay"
-        head={['#', 'City', 'Check-in (Date & Time)', 'Check-out (Date & Time)', 'Nights']}
+        head={['Sr. No', 'City', 'Check-in (Date & Time)', 'Check-out (Date & Time)', 'Nights']}
         rows={(details.hotels || []).map((h) => [h.number, h.city, formatDateTime(h.checkIn), formatDateTime(h.checkOut), h.nights])}
       />
     );
@@ -69,7 +69,7 @@ const QuoteRequestDetails = ({ details, service }) => {
     table = (
       <DetailsTable
         label="Car Pickup / Drop"
-        head={['#', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
+        head={['Sr. No', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
         rows={(details.cars || []).map((c) => [c.number, place(c.city, c.pickupAddress), place(c.city, c.dropAddress), formatDateTime(c.pickup), formatDateTime(c.drop)])}
       />
     );
@@ -77,7 +77,7 @@ const QuoteRequestDetails = ({ details, service }) => {
     table = (
       <DetailsTable
         label="Car Pickup / Drop"
-        head={['#', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
+        head={['Sr. No', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
         rows={(details.journeys || []).map((j) => [j.number, place(j.fromCity, j.pickupAddress), place(j.toCity, j.dropAddress), formatDateTime(j.departure), formatDateTime(j.arrival)])}
       />
     );
@@ -85,7 +85,7 @@ const QuoteRequestDetails = ({ details, service }) => {
     table = (
       <DetailsTable
         label={svc === 'Flight' ? 'Flight Journey' : 'Train Journey'}
-        head={['#', 'From', 'To', 'Departure (Date & Time)', 'Arrival (Date & Time)']}
+        head={['Sr. No', 'From', 'To', 'Departure (Date & Time)', 'Arrival (Date & Time)']}
         rows={(details.journeys || []).map((j) => [j.number, j.fromCity, j.toCity, formatDateTime(j.departure), formatDateTime(j.arrival)])}
       />
     );

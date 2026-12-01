@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import GradeMappingPanel from '../../components/admin/GradeMappingPanel';
 
@@ -16,6 +16,9 @@ const TravelPolicy = () => {
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [message, setMessage] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -26,6 +29,8 @@ const TravelPolicy = () => {
       const response = await api.get('/admin/travel-policy', { params: { page, pageSize: 20, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load travel policies.');
     }
@@ -163,6 +168,7 @@ const TravelPolicy = () => {
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th>Sr. No</th>
                   <th>Grade / Designation</th>
                   <th>Request Type</th>
                   <th>Eligible</th>
@@ -172,11 +178,12 @@ const TravelPolicy = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[{ key: 'grade' }, { key: 'request_type', options: ['Car', 'Train', 'Flight-Domestic', 'Flight-International'] }, { key: 'eligible', options: ['Yes', 'No'] }, { key: 'travel_class' }, { key: 'max_amount' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'grade' }, { key: 'request_type', options: ['Car', 'Train', 'Flight-Domestic', 'Flight-International'] }, { key: 'eligible', options: ['Yes', 'No'] }, { key: 'travel_class' }, { key: 'max_amount' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row, index) => (
                   <tr key={row.policy_id} className={row.is_active ? '' : 'text-muted'}>
+                    <td className="text-muted">{(page - 1) * 20 + index + 1}</td>
                     <td>{row.grade_or_designation}</td>
                     <td><span className="badge bg-light text-dark border">{row.request_type}</span></td>
                     <td>{row.is_eligible ? <span className="badge bg-success">Yes</span> : <span className="badge bg-danger">No</span>}</td>
@@ -197,13 +204,21 @@ const TravelPolicy = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && (
-                  <tr><td colSpan={8} className="text-center text-muted py-4">No policies found.</td></tr>
+                  <tr><td colSpan={9} className="text-center text-muted py-4">No policies found.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active}
+            page={page}
+            pageSize={20}
+            totalPages={totalPages}
+            onPageChange={setPage}
+          />
         </div>
       </div>
 

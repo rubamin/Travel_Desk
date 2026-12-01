@@ -75,11 +75,20 @@ function templateInputError({ subject, heading, bodyHtml }) {
   return null;
 }
 
+const BUTTON_LABEL_MAX = 60;
+function buttonInputError({ buttonLabel }) {
+  if (buttonLabel && buttonLabel.length > BUTTON_LABEL_MAX) return `Button text can be at most ${BUTTON_LABEL_MAX} characters.`;
+  return null;
+}
+
 function templateInput(body) {
   return {
     subject: String(body?.subject || '').trim(),
     heading: String(body?.heading || '').trim(),
-    bodyHtml: String(body?.bodyHtml || '')
+    bodyHtml: String(body?.bodyHtml || ''),
+    // Button: own text ('' = built-in text) and shown or hidden.
+    buttonLabel: body?.buttonLabel === undefined ? undefined : String(body.buttonLabel || '').trim(),
+    showButton: body?.showButton === undefined ? undefined : body.showButton !== false
   };
 }
 
@@ -142,6 +151,9 @@ const getTemplateDetails = async (req, res) => {
         ...describe(definition),
         placeholders: definition.placeholders,
         hasButton: Boolean(definition.cta),
+        defaultButtonLabel: definition.cta ? (definition.cta({ ...sampleValues(definition.key), requestId: 1 })?.label || 'Open') : null,
+        buttonLabel: current.buttonLabel || '',
+        showButton: current.showButton,
         subject: current.subject,
         heading: current.heading,
         bodyHtml: current.bodyHtml,
@@ -162,7 +174,7 @@ const updateTemplate = async (req, res) => {
   const definition = findDefinitionOr404(req, res);
   if (!definition) return undefined;
   const input = templateInput(req.body);
-  const inputError = templateInputError(input);
+  const inputError = templateInputError(input) || buttonInputError(input);
   if (inputError) return res.status(400).json({ message: inputError });
 
   try {

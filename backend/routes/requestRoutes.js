@@ -6,12 +6,15 @@ const {
   createTravelRequest,
   updateTravelRequest,
   deleteTravelRequest,
-  submitTravelRequest
+  submitTravelRequest,
+  saveFormDraft,
+  getFormDraft,
+  getDashboardSummary
 } = require('../controllers/requestController');
 const { listTicketsForRequest, getHrStep } = require('../controllers/ticketsController');
 const { listRequestFiles, getRequestFile } = require('../controllers/fileController');
 const { markRequestCompleted, createExpenseClaim, getClaimForRequest } = require('../controllers/expenseClaimController');
-const { managerDecision, hrDecision, bhDecision } = require('../controllers/approvalController');
+const { managerDecision, hrDecision, bhDecision, hrReferToBusinessHead } = require('../controllers/approvalController');
 const { getVisaDocumentStatus, uploadVisaDocuments } = require('../controllers/visaController');
 const { authenticate, authorize } = require('../middleware/authMiddleware');
 const { uploadRequestAttachments, uploadVisaDocuments: uploadVisaDocumentsMiddleware } = require('../middleware/uploadMiddleware');
@@ -28,12 +31,18 @@ router.use(authenticate, authorize(...LOGIN_ROLES));
 router.get('/', listRequests);
 // multipart/form-data: requestData (JSON) + aadhaar (1 file) + attachments (0+)
 router.post('/', uploadRequestAttachments, createTravelRequest);
+// Save as Draft at any step / auto-save of the Book Travel form (JSON).
+router.get('/summary', getDashboardSummary);
+router.put('/draft-form', saveFormDraft);
+router.get('/:id/draft-form', getFormDraft);
 router.get('/:id', getRequestById);
 router.put('/:id', updateTravelRequest);
 router.delete('/:id', deleteTravelRequest);
 router.post('/:id/submit', submitTravelRequest);
 router.post('/:id/manager-decision', managerDecision);
 router.post('/:id/hr-decision', hrDecision);
+// Admin / HR: Business Head approves first, then back to Admin / HR to book.
+router.post('/:id/hr-refer-bh', hrReferToBusinessHead);
 router.post('/:id/bh-decision', bhDecision);
 router.get('/:id/history', getRequestHistory);
 router.get('/:id/visa-documents', getVisaDocumentStatus);

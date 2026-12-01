@@ -860,6 +860,92 @@ async function previewWorkflow(pool, {
   return { requestType: type, approval, deviation, groupNote, businessHeadTravelling, businessHeadPicked, specialWorkflow };
 }
 
+// ---------------------------------------------------------------------------
+// Admin / HR sends the request to the Business Head BEFORE booking
+// ---------------------------------------------------------------------------
+
+/**
+ * The traveler's Business Head (Group: the group's), as the Business Head
+ * step of the workflow would pick them. `error` says why nobody can act.
+ * @returns {Promise<{id: number|null, name: string|null, error: string|null}>}
+ */
+async function businessHeadForRequest(pool, requestId) {
+  const ctx = await loadRequestContext(pool, requestId);
+  if (!ctx) return { id: null, name: null, error: 'Travel request not found.' };
+  const bhId = approverIdForRole(ctx, 'BusinessHead');
+  if (!bhId) {
+    return { id: null, name: null, error: `No Business Head is set for the ${ctx.booking_for === 'Group' ? "group's travelers" : 'traveler'} in Employee Master.` };
+  }
+  const person = (await employeesById(pool, [bhId])).get(bhId);
+  if (!person || !person.is_active) return { id: null, name: person?.employee_name || null, error: 'The Business Head is not active.' };
+  if (person.role !== 'BusinessHead') {
+    return { id: null, name: person.employee_name, error: `${person.employee_name} is set as Business Head in Employee Master but does not have the Business Head role.` };
+  }
+  const ownTrip = new Set([...(ctx.traveler_ids || []), ctx.requester_user_id].filter(Boolean));
+  if (ownTrip.has(bhId)) return { id: null, name: person.employee_name, error: 'The Business Head is travelling on / created this request.' };
+  return { id: bhId, name: person.employee_name, error: null };
+}
+
+/**
+ * Admin / HR wants the Business Head's OK before booking. The open Admin /
+ * HR step becomes a Business Head step (workflow_stage 'HRReferral'), and
+ * the Admin / HR step comes again right after it, followed by the rest of
+ * the workflow in its original order. Business Head approves -> back to
+ * Admin / HR to book; rejects / sends back -> as any other step.
+ * @returns {Promise<{error?: string, approverName?: string}>}
+ */
+async function referHrStepToBusinessHead(pool, requestId, { hrUserId, hrName, comment }) {
+  const bh = await businessHeadForRequest(pool, requestId);
+  if (bh.error) return { error: bh.error };
+
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  try {
+    const rows = (await new sql.Request(tx).input('id', sql.Int, requestId).query(`
+      SELECT log_id, approval_level, approver_user_id, comment, workflow_stage
+      FROM tbl_approval_log WITH (UPDLOCK, HOLDLOCK)
+      WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
+      ORDER BY log_id ASC
+    `)).recordset;
+    if (!rows.length || rows[0].approval_level !== 'HRAdmin') {
+      await tx.rollback();
+      return { error: 'This request is not at the Admin / HR step.' };
+    }
+    const [hrRow, ...rest] = rows;
+    const note = `Sent by Admin / HR${hrName ? ` (${hrName})` : ''} for approval before booking: ${comment}`.slice(0, 500);
+    await new sql.Request(tx)
+      .input('logId', sql.Int, hrRow.log_id)
+      .input('bh', sql.Int, bh.id)
+      .input('note', sql.NVarChar, note)
+      .query(`UPDATE tbl_approval_log SET approval_level = 'BusinessHead', approver_user_id = @bh, comment = @note, workflow_stage = 'HRReferral'
+              WHERE log_id = @logId`);
+    // Re-insert so the order stays: Business Head -> Admin / HR -> the rest.
+    if (rest.length) {
+      await new sql.Request(tx).input('id', sql.Int, requestId)
+        .query(`DELETE FROM tbl_approval_log WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending' AND log_id > ${Number(hrRow.log_id)}`);
+    }
+    const reinsert = [{ approval_level: 'HRAdmin', approver_user_id: null, comment: null, workflow_stage: hrRow.workflow_stage }, ...rest];
+    for (const r of reinsert) {
+      // eslint-disable-next-line no-await-in-loop
+      await new sql.Request(tx)
+        .input('id', sql.Int, requestId)
+        .input('level', sql.VarChar, r.approval_level)
+        .input('approver', sql.Int, r.approver_user_id)
+        .input('comment', sql.NVarChar, r.comment)
+        .input('stage', sql.VarChar, r.workflow_stage)
+        .query(`INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment, workflow_stage)
+                VALUES (@id, @level, @approver, 'Pending', @comment, @stage)`);
+    }
+    await tx.commit();
+  } catch (error) {
+    await tx.rollback().catch(() => {});
+    throw error;
+  }
+
+  const next = await activateNextStep(pool, requestId);
+  return { approverName: next.approverName || bh.name, hrUserId };
+}
+
 module.exports = {
   REQUEST_TYPES,
   STAGES,
@@ -889,5 +975,7 @@ module.exports = {
   previewWorkflow,
   resolveGroupApprovers,
   listBusinessHeads,
-  notifyMappedHrAdmins
+  notifyMappedHrAdmins,
+  businessHeadForRequest,
+  referHrStepToBusinessHead
 };

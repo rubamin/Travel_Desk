@@ -4,6 +4,7 @@ import api from '../../services/api';
 import { formatDate } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 /**
  * Bookings Admin / HR made WITHOUT a vendor quotation whose amount is
@@ -42,6 +43,13 @@ const TicketDeviationPanel = () => {
 
   if (!loaded || (rows.length === 0 && !message)) return null;
 
+  const shownRows = filterRows(rows, cf.debounced, {
+    request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name,
+    booking: (r) => `${r.item_label || r.service_type || ''} ${r.uploaded_by_name || ''}`,
+    amount: (r) => r.amount, limit: (r) => r.policy_cap, reason: (r) => r.deviation_reason,
+    step: (r) => r.deviation_level_label, trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+  });
+
   return (
     <div className="card shadow-sm border-0 mb-4 border-start border-4 border-danger">
       <div className="card-body">
@@ -52,17 +60,13 @@ const TicketDeviationPanel = () => {
           <div className="table-responsive">
             <table className="table table-sm align-middle mb-0">
               <thead>
-                <tr><th>Request</th><th>Traveler</th><th>Booking</th><th>Amount</th><th>Limit</th><th>Reason</th><th>Step</th><th>Trip</th><th></th></tr>
-                <FilterRow columns={[{ key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'booking' }, { key: 'amount' }, { key: 'limit' }, { key: 'reason' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
+                <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>Booking</th><th>Amount</th><th>Limit</th><th>Reason</th><th>Step</th><th>Trip</th><th></th></tr>
+                <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'booking' }, { key: 'amount' }, { key: 'limit' }, { key: 'reason' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {filterRows(rows, cf.debounced, {
-                  request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name,
-                  booking: (r) => `${r.item_label || r.service_type || ''} ${r.uploaded_by_name || ''}`,
-                  amount: (r) => r.amount, limit: (r) => r.policy_cap, reason: (r) => r.deviation_reason,
-                  step: (r) => r.deviation_level_label, trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
-                }).map((r) => (
+                {shownRows.map((r, index) => (
                   <tr key={r.ticket_id}>
+                    <td className="text-muted">{index + 1}</td>
                     <td><Link to={`/requests/${r.request_id}`}>#{r.request_id}</Link></td>
                     <td>{r.traveler_name || '—'}</td>
                     <td className="small">
@@ -90,6 +94,7 @@ const TicketDeviationPanel = () => {
                 ))}
               </tbody>
             </table>
+            <TableFooter className="mt-2" total={shownRows.length} unfilteredTotal={rows.length} filtered={cf.active} />
           </div>
         )}
       </div>

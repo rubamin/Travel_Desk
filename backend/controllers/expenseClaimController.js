@@ -7,7 +7,7 @@ const { recalculateClaimTotal, buildExpenseSummary } = require('../utils/expense
 const { ROLES } = require('../utils/rbac');
 const { resolveFinanceUsersForProfitCenter, canActAsFinance, financeMatchSql } = require('../utils/financeAccess');
 const { getRequestTraveler, getRequestHotelStays, computeHotelCap, rupees } = require('../utils/policyCaps');
-const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../utils/pagination');
 const { isExpenseModuleEnabled } = require('../utils/features');
 
 const PAYMENT_MODES = Object.freeze(['NEFT', 'Payroll', 'Cash', 'Cheque', 'Other']);
@@ -746,11 +746,11 @@ const financeQueue = async (req, res) => {
            OR e.employee_name LIKE @searchLike OR e.employee_code LIKE @searchLike OR tr.profit_center LIKE @searchLike)
       ${isAdmin ? '' : `AND ${financeMatchSql('tr.profit_center')}`}
     `;
-    const bind = (r) => {
+    const bind = (r, searchText = (req.query.search || '').trim()) => {
       r.input('status', sql.VarChar, status);
       r.input('userId', sql.Int, req.user.userId);
-      r.input('search', sql.NVarChar, (req.query.search || '').trim());
-      r.input('searchLike', sql.NVarChar, `%${(req.query.search || '').trim()}%`);
+      r.input('search', sql.NVarChar, searchText);
+      r.input('searchLike', sql.NVarChar, `%${searchText}%`);
       return r;
     };
 
@@ -761,6 +761,20 @@ const financeQueue = async (req, res) => {
       LEFT JOIN tbl_employees e ON e.id = c.employee_id
       WHERE ${where}
     `);
+
+    // The status tab is a normal view, not a filter: "filtered from" is the
+    // same tab without the search box.
+    let unfilteredCount = countResult.recordset[0].totalCount;
+    if (hasListFilters(req.query, {}, ['search'])) {
+      const allResult = await bind(pool.request(), '').query(`
+        SELECT COUNT(*) AS totalCount
+        FROM tbl_expense_claims c
+        INNER JOIN tbl_travel_requests tr ON tr.request_id = c.request_id
+        LEFT JOIN tbl_employees e ON e.id = c.employee_id
+        WHERE ${where}
+      `);
+      unfilteredCount = allResult.recordset[0].totalCount;
+    }
 
     const listRequest = bind(pool.request());
     listRequest.input('offset', sql.Int, offset);
@@ -781,7 +795,7 @@ const financeQueue = async (req, res) => {
     `);
 
     return res.status(200).json(buildPaginatedResponse({
-      page, pageSize, totalCount: countResult.recordset[0].totalCount, rows: listResult.recordset
+      page, pageSize, totalCount: countResult.recordset[0].totalCount, unfilteredCount, rows: listResult.recordset
     }));
   } catch (error) {
     console.error('Failed to load finance queue:', error);

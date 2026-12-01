@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import { refreshProfitCenters } from '../../components/common/ProfitCenterSelect';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 
@@ -22,6 +22,9 @@ const OrgMaster = () => {
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -35,6 +38,8 @@ const OrgMaster = () => {
       const response = await api.get('/admin/org', { params: { page, pageSize: 10, search, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load organizations.');
     } finally {
@@ -185,6 +190,7 @@ const OrgMaster = () => {
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th>Sr. No</th>
                   <th>Company Code</th>
                   <th>Company Name</th>
                   <th>Profit Center</th>
@@ -194,11 +200,12 @@ const OrgMaster = () => {
                   <th>Division</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[{ key: 'company_code' }, { key: 'company_name' }, { key: 'profit_center' }, { key: 'plant_location' }, { key: 'department' }, { key: 'business_unit' }, { key: 'division' }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'company_code' }, { key: 'company_name' }, { key: 'profit_center' }, { key: 'plant_location' }, { key: 'department' }, { key: 'business_unit' }, { key: 'division' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row, index) => (
                   <tr key={row.id}>
+                    <td className="text-muted">{(page - 1) * 10 + index + 1}</td>
                     <td>{row.company_code}</td>
                     <td>{row.company_name}</td>
                     <td>{row.profit_center}</td>
@@ -213,13 +220,22 @@ const OrgMaster = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && !loading && (
-                  <tr><td colSpan={8} className="text-center text-muted py-4">No organizations found.</td></tr>
+                  <tr><td colSpan={9} className="text-center text-muted py-4">No organizations found.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active || search.trim() !== ''}
+            page={page}
+            pageSize={10}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            loading={loading}
+          />
         </div>
       </div>
     </div>

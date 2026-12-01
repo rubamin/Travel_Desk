@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import BulkUploadPanel from './BulkUploadPanel';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 /**
  * Grade Mapping: Employee Master grade (e.g. "901-901") -> policy grade
@@ -49,6 +50,11 @@ const GradeMappingPanel = ({ policyGrades = [] }) => {
       setMessage(err.response?.data?.message || 'Failed to delete grade mapping.');
     }
   };
+
+  const shownRows = filterRows(rows, cf.debounced, {
+    employee_grade: (r) => r.employee_grade, policy_grade: (r) => r.policy_grade,
+    employees: (r) => r.employee_count, remarks: (r) => r.remarks
+  });
 
   return (
     <div className="mt-4">
@@ -118,15 +124,13 @@ const GradeMappingPanel = ({ policyGrades = [] }) => {
           <div className="table-responsive">
             <table className="table table-hover align-middle mb-0">
               <thead>
-                <tr><th>Employee Grade</th><th>Policy Grade</th><th>Employees</th><th>Remarks</th><th></th></tr>
-                <FilterRow columns={[{ key: 'employee_grade' }, { key: 'policy_grade' }, { key: 'employees' }, { key: 'remarks' }, null]} {...cf.rowProps} />
+                <tr><th>Sr. No</th><th>Employee Grade</th><th>Policy Grade</th><th>Employees</th><th>Remarks</th><th></th></tr>
+                <FilterRow columns={[null, { key: 'employee_grade' }, { key: 'policy_grade' }, { key: 'employees' }, { key: 'remarks' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {filterRows(rows, cf.debounced, {
-                  employee_grade: (r) => r.employee_grade, policy_grade: (r) => r.policy_grade,
-                  employees: (r) => r.employee_count, remarks: (r) => r.remarks
-                }).map((row) => (
+                {shownRows.map((row, index) => (
                   <tr key={row.mapping_id}>
+                    <td className="text-muted">{index + 1}</td>
                     <td>{row.employee_grade}</td>
                     <td>{row.policy_grade}</td>
                     <td>{row.employee_count}</td>
@@ -137,10 +141,11 @@ const GradeMappingPanel = ({ policyGrades = [] }) => {
                     </td>
                   </tr>
                 ))}
-                {rows.length === 0 && <tr><td colSpan={5} className="text-center text-muted py-4">No grade mappings yet.</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={6} className="text-center text-muted py-4">No grade mappings yet.</td></tr>}
               </tbody>
             </table>
           </div>
+          <TableFooter total={shownRows.length} unfilteredTotal={rows.length} filtered={cf.active} />
         </div>
       </div>
     </div>

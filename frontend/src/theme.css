@@ -960,3 +960,13 @@ a.card:hover {
   border-color: var(--td-primary);
   background-color: var(--td-primary-tint, #eef2ff);
 }
+
+/* Edge / IE add their own "show password" eye (and a clear X) inside
+   password boxes. Every password field here already has its own eye
+   button, so hide the browser's one — otherwise Edge shows two eyes. */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear,
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}

@@ -4,12 +4,14 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import RequestTable from '../components/requests/RequestTable';
 import { useColumnFilters } from '../components/common/ColumnFilters';
-import Pagination from '../components/admin/Pagination';
+import TableFooter from '../components/common/TableFooter';
 import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 
 // Statuses that can't happen while the expense module is off.
 const HIDDEN_STATUSES = EXPENSE_MODULE_ENABLED ? [] : ['Expense Pending', 'Finance Approved', 'Settled'];
+
+const PAGE_SIZE = 10;
 
 const SCOPES = [
   { key: 'all', label: 'All Visible to Me' },
@@ -23,12 +25,15 @@ const RequestList = () => {
   const [searchParams] = useSearchParams();
   const [scope, setScope] = useState(searchParams.get('scope') || 'mine');
   const [search, setSearch] = useState(searchParams.get('search') || '');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(searchParams.get('status') || '');
   const [page, setPage] = useState(1);
   // Filters under the column headings (searched on the server, all pages).
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -47,12 +52,14 @@ const RequestList = () => {
     setLoading(true);
     setError('');
     try {
-      const params = { page, pageSize: 10, search, status, ...cf.params };
+      const params = { page, pageSize: PAGE_SIZE, search, status, ...cf.params };
       if (scope !== 'all') params.scope = scope;
 
       const response = await api.get('/requests', { params });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to load requests.');
     } finally {
@@ -110,9 +117,17 @@ const RequestList = () => {
 
           {error && <div className="alert alert-danger">{error}</div>}
 
-          <RequestTable rows={rows} columnFilters={cf} />
+          <RequestTable rows={rows} columnFilters={cf} srOffset={(page - 1) * PAGE_SIZE} />
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active || search.trim() !== '' || status !== ''}
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalPages={totalPages}
+            onPageChange={setPage}
+          />
         </div>
       </div>
     </div>

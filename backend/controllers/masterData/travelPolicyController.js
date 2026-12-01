@@ -1,6 +1,6 @@
 const { sql, connectDB } = require('../../config/db');
 const { columnFilterSql } = require('../../utils/columnFilters');
-const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell, normalizeHeader, parseYesNo, parseAmount } = require('../../utils/spreadsheet');
 
 const REQUEST_TYPES = ['Car', 'Train', 'Flight-Domestic', 'Flight-International'];
@@ -24,6 +24,10 @@ const listPolicies = async (req, res) => {
     const countRequest = pool.request();
     const countFilters = columnFilterSql(countRequest, req.query, TRAVEL_FILTER_COLUMNS);
     const countResult = await countRequest.query(`SELECT COUNT(*) AS totalCount FROM tbl_travel_policy WHERE 1 = 1${countFilters}`);
+    // Footer "filtered from N total": only counted when a search / column filter is set.
+    const unfilteredCount = hasListFilters(req.query, TRAVEL_FILTER_COLUMNS, [])
+      ? (await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_travel_policy')).recordset[0].totalCount
+      : countResult.recordset[0].totalCount;
 
     const listRequest = pool.request();
     listRequest.input('offset', sql.Int, offset);
@@ -38,7 +42,7 @@ const listPolicies = async (req, res) => {
     `);
 
     return res.status(200).json(
-      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, rows: listResult.recordset })
+      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, unfilteredCount, rows: listResult.recordset })
     );
   } catch (error) {
     console.error('Failed to list travel policies:', error);

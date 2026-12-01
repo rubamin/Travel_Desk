@@ -1,124 +1,106 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import api from '../../services/api';
-import { statusLabel } from '../../utils/requestStatus';
+import { BarReport, CardRow, ICONS, StatCard } from './DashboardCards';
+import { WORKFLOW_ROLE_LABELS } from '../../utils/rbac';
+
+const stageLabel = (level) => WORKFLOW_ROLE_LABELS[level] || level;
 import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
 
-const BarRow = ({ label, value, max, suffix = '' }) => (
-  <div className="mb-2">
-    <div className="d-flex justify-content-between small mb-1">
-      <span>{label}</span>
-      <span className="text-muted">{value}{suffix}</span>
-    </div>
-    <div className="progress" style={{ height: '8px' }}>
-      <div className="progress-bar" style={{ width: `${max ? (value / max) * 100 : 0}%` }} />
-    </div>
-  </div>
-);
+const minutesText = (m) => {
+  const v = Math.round(m || 0);
+  if (v < 60) return `${v} min`;
+  if (v < 60 * 24) return `${Math.round((v / 60) * 10) / 10} h`;
+  return `${Math.round((v / 1440) * 10) / 10} days`;
+};
 
 const TurnaroundWidget = () => {
-  const [turnaround, setTurnaround] = useState([]);
-
+  const [rows, setRows] = useState([]);
   useEffect(() => {
-    api.get('/reports/turnaround-time').then((res) => setTurnaround(res.data.rows)).catch(() => {});
+    api.get('/reports/turnaround-time').then((res) => setRows(res.data.rows || [])).catch(() => {});
   }, []);
-
-  const maxMinutes = Math.max(...turnaround.map((t) => t.avg_minutes_to_stage || 0), 1);
-
   return (
-    <div className="card border-0 shadow-sm mb-4">
-      <div className="card-body">
-        <h6 className="fw-semibold mb-3">Org Average Turnaround by Stage</h6>
-        {turnaround.length === 0 ? (
-          <p className="text-muted small mb-0">No approval data yet.</p>
-        ) : (
-          turnaround.map((t) => (
-            <BarRow
-              key={t.approval_level}
-              label={`${t.approval_level} (n=${t.sample_size})`}
-              value={Math.round(t.avg_minutes_to_stage)}
-              max={maxMinutes}
-              suffix=" min"
-            />
-          ))
-        )}
+    <div className="row g-3 mb-4">
+      <div className="col-lg-6">
+        <BarReport
+          title="Average Turnaround by Stage"
+          subtitle="Average minutes from submission to each approval stage"
+          rows={rows.map((t) => ({ label: `${stageLabel(t.approval_level)} (${t.sample_size} requests)`, value: Math.round(t.avg_minutes_to_stage || 0) }))}
+          suffix=" min"
+          emptyText="No approval data yet."
+        />
+      </div>
+      <div className="col-lg-6">
+        <div className="card border-0 shadow-sm h-100">
+          <div className="card-body">
+            <h6 className="fw-semibold mb-3">Turnaround — readable</h6>
+            {rows.length === 0 ? <p className="text-muted small mb-0">No approval data yet.</p> : (
+              <table className="table table-sm small mb-0">
+                <thead className="table-light"><tr><th>Sr. No</th><th>Stage</th><th className="text-end">Requests</th><th className="text-end">Average</th></tr></thead>
+                <tbody>{rows.map((t, index) => <tr key={t.approval_level}><td className="text-muted">{index + 1}</td><td>{stageLabel(t.approval_level)}</td><td className="text-end">{t.sample_size}</td><td className="text-end fw-semibold">{minutesText(t.avg_minutes_to_stage)}</td></tr>)}</tbody>
+              </table>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
 };
 
 const HRAdminWidget = () => {
-  const [pendingByType, setPendingByType] = useState([]);
-
+  const [rows, setRows] = useState([]);
   useEffect(() => {
-    api.get('/reports/pending-by-service-type').then((res) => setPendingByType(res.data.rows)).catch(() => {});
+    api.get('/reports/pending-by-service-type').then((res) => setRows(res.data.rows || [])).catch(() => {});
   }, []);
-
-  const maxCount = Math.max(...pendingByType.map((r) => r.count), 1);
-
   return (
-    <div className="card border-0 shadow-sm mb-4">
-      <div className="card-body">
-        <h6 className="fw-semibold mb-3">Pending Admin / HR Action — by Service Type</h6>
-        {pendingByType.length === 0 ? (
-          <p className="text-muted small mb-0">Nothing pending right now.</p>
-        ) : (
-          pendingByType.map((r) => (
-            <BarRow key={r.service_type} label={r.service_type} value={r.count} max={maxCount} />
-          ))
-        )}
+    <div className="row g-3 mb-4">
+      <div className="col-lg-6">
+        <BarReport
+          title="Pending Admin / HR Action — by Service"
+          subtitle="Requests waiting for booking, per service"
+          rows={rows.map((r) => ({ label: r.service_type, value: r.count }))}
+          emptyText="Nothing pending right now."
+        />
       </div>
     </div>
   );
 };
 
 const MainAdminWidget = () => {
-  const [byStatus, setByStatus] = useState([]);
   const [vendorPerf, setVendorPerf] = useState([]);
-
   useEffect(() => {
-    api.get('/reports/requests-by-status').then((res) => setByStatus(res.data.rows)).catch(() => {});
-    api.get('/reports/vendor-performance').then((res) => setVendorPerf(res.data.rows)).catch(() => {});
+    api.get('/reports/vendor-performance').then((res) => setVendorPerf(res.data.rows || [])).catch(() => {});
   }, []);
-
-  const maxStatusCount = Math.max(...byStatus.map((r) => r.count), 1);
-  const maxResponseMinutes = Math.max(...vendorPerf.map((v) => v.avg_response_minutes || 0), 1);
-
   return (
-    <div className="row g-4 mb-4">
+    <div className="row g-3 mb-4">
       <div className="col-lg-6">
-        <div className="card border-0 shadow-sm h-100">
-          <div className="card-body">
-            <h6 className="fw-semibold mb-3">Requests by Status (Org-wide)</h6>
-            {byStatus.length === 0 ? (
-              <p className="text-muted small mb-0">No requests yet.</p>
-            ) : (
-              byStatus.map((r) => <BarRow key={r.status} label={statusLabel(r.status)} value={r.count} max={maxStatusCount} />)
-            )}
-          </div>
-        </div>
+        <BarReport
+          title="Vendor Performance — Average Response Time"
+          subtitle="Minutes from quotation request to vendor reply (lower is better)"
+          rows={vendorPerf.slice(0, 8).map((x) => ({ label: `${x.vendor_name} (${x.total_finalized}/${x.total_sent} finalized)`, value: x.avg_response_minutes ? Math.round(x.avg_response_minutes) : 0 }))}
+          suffix=" min"
+          emptyText="No vendor quotations yet."
+        />
       </div>
       <div className="col-lg-6">
-        <div className="card border-0 shadow-sm h-100">
-          <div className="card-body">
-            <h6 className="fw-semibold mb-3">Vendor Performance — Avg Response Time</h6>
-            {vendorPerf.length === 0 ? (
-              <p className="text-muted small mb-0">No vendor quotations yet.</p>
-            ) : (
-              vendorPerf.slice(0, 6).map((v) => (
-                <BarRow
-                  key={v.vendor_code}
-                  label={`${v.vendor_name} (${v.total_finalized}/${v.total_sent} finalized)`}
-                  value={v.avg_response_minutes ? Math.round(v.avg_response_minutes) : 0}
-                  max={maxResponseMinutes}
-                  suffix=" min"
-                />
-              ))
-            )}
-          </div>
-        </div>
+        <TurnaroundInline />
       </div>
     </div>
+  );
+};
+
+const TurnaroundInline = () => {
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    api.get('/reports/turnaround-time').then((res) => setRows(res.data.rows || [])).catch(() => {});
+  }, []);
+  return (
+    <BarReport
+      title="Average Turnaround by Stage"
+      subtitle="Average minutes from submission to each approval stage"
+      rows={rows.map((t) => ({ label: `${stageLabel(t.approval_level)} (${t.sample_size} requests)`, value: Math.round(t.avg_minutes_to_stage || 0) }))}
+      suffix=" min"
+      emptyText="No approval data yet."
+    />
   );
 };
 
@@ -135,27 +117,10 @@ const FinanceWidget = () => {
   }, []);
 
   return (
-    <div className="row g-4 mb-4">
-      {[
-        ['Claims to verify', counts.verify, 'Manager-approved, waiting for Finance'],
-        ['Claims to pay', counts.pay, 'Verified, payment not recorded yet']
-      ].map(([title, value, hint]) => (
-        <div className="col-md-6" key={title}>
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-body d-flex justify-content-between align-items-center">
-              <div>
-                <h6 className="fw-semibold mb-1">{title}</h6>
-                <div className="small text-muted">{hint}</div>
-              </div>
-              <div className="display-6 fw-bold">{value ?? '—'}</div>
-            </div>
-          </div>
-        </div>
-      ))}
-      <div className="col-12">
-        <Link to="/finance/claims" className="btn btn-primary">Open Finance Claims</Link>
-      </div>
-    </div>
+    <CardRow title="Finance">
+      <StatCard icon={ICONS.ClipboardList} label="Claims to Verify" value={counts.verify} hint="Manager-approved, waiting for Finance" to="/finance/claims" tone="warning" highlight={(counts.verify || 0) > 0} />
+      <StatCard icon={ICONS.CheckCircle2} label="Claims to Pay" value={counts.pay} hint="Verified, payment not recorded" to="/finance/claims" tone="info" />
+    </CardRow>
   );
 };
 

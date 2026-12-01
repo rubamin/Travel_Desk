@@ -4,6 +4,7 @@ import api from '../../services/api';
 import DateInput from '../common/DateInput';
 import { formatDateTime, isoDateToDisplay, todayIso } from '../../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 const STATUS_BADGE = {
   'On leave now': 'bg-warning text-dark',
@@ -82,6 +83,11 @@ const MyLeavePanel = () => {
   const today = data?.today || todayIso();
   const alt = data?.alternate;
 
+  const shownLeaves = filterRows(data?.leaves || [], cf.debounced, {
+    from: (lv) => isoDateToDisplay(lv.from_date), to: (lv) => isoDateToDisplay(lv.to_date),
+    days: (lv) => lv.days, reason: (lv) => lv.reason, status: (lv) => lv.status
+  }, ['status']);
+
   return (
     <div className="card border-0 shadow-sm mt-4">
       <div className="card-body">
@@ -126,6 +132,7 @@ const MyLeavePanel = () => {
           <table className="table table-sm align-middle mb-0">
             <thead className="table-light">
               <tr>
+                <th>Sr. No</th>
                 <th>From</th>
                 <th>To</th>
                 <th>Days</th>
@@ -134,15 +141,13 @@ const MyLeavePanel = () => {
                 <th>Came in while away</th>
                 <th></th>
               </tr>
-              <FilterRow columns={[{ key: 'from', placeholder: 'dd-mm-yyyy' }, { key: 'to', placeholder: 'dd-mm-yyyy' }, { key: 'days' }, { key: 'reason' }, { key: 'status', options: [...new Set((data?.leaves || []).map((lv) => lv.status))] }, null, null]} {...cf.rowProps} />
+              <FilterRow columns={[null, { key: 'from', placeholder: 'dd-mm-yyyy' }, { key: 'to', placeholder: 'dd-mm-yyyy' }, { key: 'days' }, { key: 'reason' }, { key: 'status', options: [...new Set((data?.leaves || []).map((lv) => lv.status))] }, null, null]} {...cf.rowProps} />
             </thead>
             <tbody>
-              {filterRows(data?.leaves || [], cf.debounced, {
-                from: (lv) => isoDateToDisplay(lv.from_date), to: (lv) => isoDateToDisplay(lv.to_date),
-                days: (lv) => lv.days, reason: (lv) => lv.reason, status: (lv) => lv.status
-              }, ['status']).map((lv) => (
+              {shownLeaves.map((lv, index) => (
                 <React.Fragment key={lv.leave_id}>
                   <tr className={lv.is_cancelled ? 'text-muted' : ''}>
+                    <td className="text-muted">{index + 1}</td>
                     <td>{isoDateToDisplay(lv.from_date)}</td>
                     <td>{isoDateToDisplay(lv.to_date)}</td>
                     <td>{lv.days}</td>
@@ -170,14 +175,15 @@ const MyLeavePanel = () => {
                   </tr>
                   {openLeaveId === lv.leave_id && lv.items.length > 0 && (
                     <tr>
-                      <td colSpan={7} className="bg-light">
+                      <td colSpan={8} className="bg-light">
                         <table className="table table-sm mb-0">
                           <thead>
-                            <tr><th>#</th><th>Requested by</th><th>Service</th><th>Profit Center</th><th>Came in</th><th>Status now</th></tr>
+                            <tr><th>Sr. No</th><th>#</th><th>Requested by</th><th>Service</th><th>Profit Center</th><th>Came in</th><th>Status now</th></tr>
                           </thead>
                           <tbody>
-                            {lv.items.map((it) => (
+                            {lv.items.map((it, itIndex) => (
                               <tr key={`${it.kind}-${it.id}`}>
+                                <td className="text-muted">{itIndex + 1}</td>
                                 <td><Link to={it.link}>{it.kind === 'claim' ? `Claim #${it.id}` : `#${it.id}`}</Link></td>
                                 <td>{it.who || '—'}</td>
                                 <td className="small">{it.services.join(', ')}{it.route ? <div className="text-muted">{it.route}</div> : null}</td>
@@ -197,11 +203,12 @@ const MyLeavePanel = () => {
                 </React.Fragment>
               ))}
               {data && data.leaves.length === 0 && (
-                <tr><td colSpan={7} className="text-center text-muted py-3">No leave added yet.</td></tr>
+                <tr><td colSpan={8} className="text-center text-muted py-3">No leave added yet.</td></tr>
               )}
             </tbody>
           </table>
         </div>
+        {data && <TableFooter total={shownLeaves.length} unfilteredTotal={data.leaves.length} filtered={cf.active} />}
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import EmployeeTypeahead from '../booking/EmployeeTypeahead';
 import StepList, { TYPE_LABELS, USER_PREFIX, roleText } from './WorkflowStepList';
 import { formatDateTime } from '../../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 // Main Admin > Approval Workflow > Special workflows.
 // A different workflow for one specific user, a post (designation), a
@@ -110,6 +111,15 @@ const SpecialWorkflows = () => {
   }));
 
   if (rules === null) return <p className="text-muted">Loading…</p>;
+
+  const shownRules = filterRows(rules, cf.debounced, {
+    name: (r) => r.name,
+    applies: (r) => `${matchTypeLabel(r.matchType)} ${matchText(r)}`,
+    types: (r) => (r.requestTypes.length ? r.requestTypes.map((t) => TYPE_LABELS[t] || t).join(' ') : 'All'),
+    approval: (r) => r.approval.map(stepLabel).join(' '),
+    deviation: (r) => (r.deviation.length ? r.deviation.map(stepLabel).join(' ') : 'Normal'),
+    active: (r) => (r.isActive ? 'On' : 'Off')
+  }, ['active']);
 
   // ------------------------------------------------------------ form
   if (form) {
@@ -256,6 +266,7 @@ const SpecialWorkflows = () => {
             <table className="table align-middle mb-0">
               <thead className="table-light">
                 <tr>
+                  <th>Sr. No</th>
                   <th>Name</th>
                   <th>Applies to</th>
                   <th>Request types</th>
@@ -264,18 +275,12 @@ const SpecialWorkflows = () => {
                   <th>Active</th>
                   <th />
                 </tr>
-                <FilterRow columns={[{ key: 'name' }, { key: 'applies' }, { key: 'types' }, { key: 'approval' }, { key: 'deviation' }, { key: 'active', options: ['On', 'Off'] }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'name' }, { key: 'applies' }, { key: 'types' }, { key: 'approval' }, { key: 'deviation' }, { key: 'active', options: ['On', 'Off'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {filterRows(rules, cf.debounced, {
-                  name: (r) => r.name,
-                  applies: (r) => `${matchTypeLabel(r.matchType)} ${matchText(r)}`,
-                  types: (r) => (r.requestTypes.length ? r.requestTypes.map((t) => TYPE_LABELS[t] || t).join(' ') : 'All'),
-                  approval: (r) => r.approval.map(stepLabel).join(' '),
-                  deviation: (r) => (r.deviation.length ? r.deviation.map(stepLabel).join(' ') : 'Normal'),
-                  active: (r) => (r.isActive ? 'On' : 'Off')
-                }, ['active']).map((rule) => (
+                {shownRules.map((rule, index) => (
                   <tr key={rule.ruleId} className={rule.isActive ? '' : 'table-secondary'}>
+                    <td className="text-muted">{index + 1}</td>
                     <td>
                       <div className="fw-semibold">{rule.name}</div>
                       {rule.updatedAt && <div className="small text-muted">{rule.updatedByName || 'Admin'} · {formatDateTime(rule.updatedAt)}</div>}
@@ -302,6 +307,7 @@ const SpecialWorkflows = () => {
               </tbody>
             </table>
           </div>
+          <TableFooter className="px-3 pb-3" total={shownRules.length} unfilteredTotal={rules.length} filtered={cf.active} />
         </div>
       )}
     </div>

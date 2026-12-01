@@ -34,6 +34,7 @@ const BookingDeviationList = ({ deviations }) => {
           <table className="table table-sm align-middle mb-0">
             <thead>
               <tr>
+                <th>Sr. No</th>
                 <th>Booking</th>
                 <th>Amount (incl. GST)</th>
                 <th>Policy Limit</th>
@@ -43,11 +44,12 @@ const BookingDeviationList = ({ deviations }) => {
               </tr>
             </thead>
             <tbody>
-              {deviations.map((d) => {
+              {deviations.map((d, index) => {
                 const st = STATUS[d.status] || { badge: 'bg-secondary', text: d.status };
                 const above = d.amount !== null && d.cap !== null ? d.amount - d.cap : null;
                 return (
                   <tr key={d.key}>
+                    <td className="text-muted">{index + 1}</td>
                     <td>
                       <div className="fw-semibold">{d.label}</div>
                       <div className="small text-muted">

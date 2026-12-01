@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/requests/StatusBadge';
 import { modeText, routeText } from '../utils/requestRoute';
 import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
+import TableFooter from '../components/common/TableFooter';
 import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
 import QuotationDeviationPanel from '../components/requests/QuotationDeviationPanel';
 import TicketDeviationPanel from '../components/requests/TicketDeviationPanel';
@@ -109,6 +110,7 @@ const ApprovalInbox = () => {
           <table className="table table-hover align-middle mb-0">
             <thead>
               <tr>
+                <th>Sr. No</th>
                 <th>Request ID</th>
                 <th>Employee</th>
                 <th>Trip</th>
@@ -118,7 +120,7 @@ const ApprovalInbox = () => {
                 <th className="text-end">Action</th>
               </tr>
               <FilterRow
-                columns={[{ key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'trip' }, { key: 'route' },
+                columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'trip' }, { key: 'route' },
                   { key: 'status', options: REQUEST_STATUSES.map((s) => ({ value: s, label: statusLabel(s) })) },
                   { key: 'policy', placeholder: 'Deviation…' }, null]}
                 {...cf.rowProps}
@@ -127,15 +129,16 @@ const ApprovalInbox = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-5 text-muted">Loading pending requests...</td>
+                  <td colSpan="8" className="text-center py-5 text-muted">Loading pending requests...</td>
                 </tr>
               ) : filteredRequests.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-5 text-muted">No pending requests found.</td>
+                  <td colSpan="8" className="text-center py-5 text-muted">No pending requests found.</td>
                 </tr>
               ) : (
-                filteredRequests.map((request) => (
+                filteredRequests.map((request, index) => (
                   <tr key={request.request_id}>
+                    <td className="text-muted">{index + 1}</td>
                     <td className="fw-semibold">#{request.request_id}</td>
                     <td>
                       <div className="fw-semibold">{request.requester_name || request.requester_code}</div>
@@ -143,7 +146,7 @@ const ApprovalInbox = () => {
                     </td>
                     <td>{modeText(request)}{request.trip_type ? ` · ${request.trip_type}` : ''}</td>
                     <td>{routeText(request)}</td>
-                    <td><StatusBadge status={request.status} /></td>
+                    <td><StatusBadge status={request.status} label={request.status_display} /></td>
                     <td>
                       {request.policy_deviation
                         ? <span className="badge bg-warning text-dark">Deviation</span>
@@ -166,6 +169,13 @@ const ApprovalInbox = () => {
             </tbody>
           </table>
         </div>
+        <TableFooter
+          className="px-3 pb-3"
+          total={filteredRequests.length}
+          unfilteredTotal={requests.length}
+          filtered={cf.active || search.trim() !== ''}
+          loading={loading}
+        />
       </div>
     </div>
   );

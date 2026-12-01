@@ -115,7 +115,7 @@ const RequestView = () => {
     return <div className="p-4 text-muted">Loading...</div>;
   }
 
-  const { request, approvalLog, budgetCheck, canEdit, canDelete, canSubmit } = data;
+  const { request, approvalLog, budgetCheck, canEdit, canDelete, canSubmit, canContinueDraft } = data;
   const members = data.members || [];
   const legs = data.legs || [];
   const hotels = data.hotels || [];
@@ -166,11 +166,11 @@ const RequestView = () => {
         <div>
           <div className="d-flex align-items-center gap-2 mb-1">
             <h2 className="fw-bold mb-0">Request #{request.request_id}</h2>
-            <StatusBadge status={request.status} />
+            <StatusBadge status={request.status} label={request.status_display} />
           </div>
           <p className="text-muted mb-0">
             {seesJourneys
-              ? <>{request.from_city} → {request.to_city} · {request.trip_mode}{request.flight_scope ? ` (${request.flight_scope})` : ''}</>
+              ? <>{request.from_city || '—'} → {request.to_city || '—'} · {request.trip_mode}{request.flight_scope ? ` (${request.flight_scope})` : ''}</>
               : <>{hrServices?.join(', ')} for this trip</>}
           </p>
         </div>
@@ -198,6 +198,7 @@ const RequestView = () => {
               {isTraveler ? 'View Expense Claim' : 'Review Expense Claim'}
             </Link>
           )}
+          {canContinueDraft && <Link to={`/travel-request?draft=${id}`} className="btn btn-primary">Continue Booking</Link>}
           {canEdit && <Link to={`/travel-request/${id}/edit`} className="btn btn-outline-primary">Edit</Link>}
           {canDelete && <button className="btn btn-outline-danger" onClick={handleDelete} disabled={busy} type="button">Delete</button>}
         </div>
@@ -302,7 +303,7 @@ const RequestView = () => {
               <table className="table table-sm align-middle mb-0">
                 <thead>
                   <tr>
-                    <th>#</th>
+                    <th>Sr. No</th>
                     <th>Name</th>
                     <th>Type</th>
                     <th>Employee Code</th>
@@ -356,7 +357,7 @@ const RequestView = () => {
               <table className="table table-sm align-middle mb-0">
                 <thead>
                   <tr>
-                    <th>#</th>
+                    <th>Sr. No</th>
                     <th>From</th>
                     <th>To</th>
                     {request.trip_mode === 'Car' && <th>Pickup Address</th>}
@@ -393,7 +394,7 @@ const RequestView = () => {
             <div className="table-responsive">
               <table className="table table-sm align-middle mb-0">
                 <thead>
-                  <tr><th>#</th><th>City</th><th>Pickup Address</th><th>Drop Address</th><th>Start (Pickup)</th><th>End (Drop)</th><th>Remarks</th></tr>
+                  <tr><th>Sr. No</th><th>City</th><th>Pickup Address</th><th>Drop Address</th><th>Start (Pickup)</th><th>End (Drop)</th><th>Remarks</th></tr>
                 </thead>
                 <tbody>
                   {cars.map((car) => (
@@ -421,7 +422,7 @@ const RequestView = () => {
             <div className="table-responsive">
               <table className="table table-sm align-middle mb-0">
                 <thead>
-                  <tr><th>#</th><th>City</th><th>Check-in</th><th>Check-out</th><th>Nights</th><th>Days</th><th>Remarks</th></tr>
+                  <tr><th>Sr. No</th><th>City</th><th>Check-in</th><th>Check-out</th><th>Nights</th><th>Days</th><th>Remarks</th></tr>
                 </thead>
                 <tbody>
                   {hotels.map((hotel) => (

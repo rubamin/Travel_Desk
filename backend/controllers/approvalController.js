@@ -4,7 +4,7 @@ const { recordAudit } = require('../utils/auditLog');
 const { assertHRAdminHandlesRequest } = require('../utils/hrAccess');
 const { resolveStageOrInsert } = require('../models/approvalModel');
 const {
-  roleLabel, activateNextStep, cancelPendingSteps, applyDeviationRouting, notifyMappedHrAdmins
+  roleLabel, activateNextStep, cancelPendingSteps, applyDeviationRouting, notifyMappedHrAdmins, referHrStepToBusinessHead
 } = require('../utils/approvalWorkflow');
 const {
   getHrStepStatus, approveHrServices, markOverPolicyTickets, clearHrStep, isHrStepOpen
@@ -318,4 +318,47 @@ const hrDecision = async (req, res) => {
   }
 };
 
-module.exports = { managerDecision, hrDecision, bhDecision };
+/**
+ * POST /api/requests/:id/hr-refer-bh   { comment }
+ * At the Admin / HR step, BEFORE booking: Admin / HR asks the traveler's
+ * Business Head to approve first. The request goes to the Business Head
+ * (status Pending, Business Head step); once they approve it comes back
+ * to the Admin / HR step to book and approve as usual. A rejection by the
+ * Business Head rejects the request.
+ */
+const hrReferToBusinessHead = async (req, res) => {
+  const { id } = req.params;
+  const comment = String(req.body?.comment || '').trim();
+  if (comment.length < 3) {
+    return res.status(400).json({ message: 'Write a comment for the Business Head — what should they check / approve?' });
+  }
+  if (comment.length > 400) return res.status(400).json({ message: 'The comment can be at most 400 characters.' });
+
+  try {
+    const pool = await connectDB();
+    const travelRequest = await getTravelRequestRow(pool, id);
+    if (!travelRequest) return res.status(404).json({ message: 'Travel request not found.' });
+    if (!isHrStepOpen(travelRequest)) {
+      return res.status(409).json({ message: `This request is not at the Admin / HR step (current: "${statusDisplayLabel(travelRequest.status)}").` });
+    }
+    if (!(await assertHRAdminHandlesRequest(req.user, Number(id)))) {
+      return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
+    }
+    const me = await pool.request().input('uid', sql.Int, req.user.userId).query('SELECT employee_name FROM tbl_employees WHERE id = @uid');
+    const hrName = me.recordset[0]?.employee_name || null;
+
+    const result = await referHrStepToBusinessHead(pool, Number(id), { hrUserId: req.user.userId, hrName, comment });
+    if (result.error) return res.status(409).json({ message: result.error });
+
+    await recordAudit(Number(id), req.user.userId, 'HRReferredToBusinessHead', 'status=Pending HR', `Sent to Business Head (${result.approverName}): ${comment}`);
+    await notifyTraveler(pool, travelRequest, `Your request #${id} was sent by Admin / HR to the Business Head (${result.approverName}) for approval before booking.`);
+    await notifyMappedHrAdmins(Number(id), `Request #${id} was sent to the Business Head (${result.approverName}) for approval before booking. It comes back to Admin / HR once approved.`);
+
+    return res.status(200).json({ message: `Sent to the Business Head (${result.approverName}) for approval. It comes back to you to book once they approve.` });
+  } catch (error) {
+    console.error('Failed to send the request to the Business Head:', error);
+    return res.status(500).json({ message: 'Server error while sending the request to the Business Head.' });
+  }
+};
+
+module.exports = { managerDecision, hrDecision, bhDecision, hrReferToBusinessHead };

@@ -13,6 +13,9 @@ const BRAND_COLOR = '#4f46e5';      // Deep Indigo — matches the app's primary
 const TEXT_COLOR = '#1e293b';
 const MUTED_COLOR = '#64748b';
 const BORDER_COLOR = '#e5e7f0';
+// Set on every cell, not only <body>: Outlook and Gmail ignore the body's
+// font, and table text then falls back to Times New Roman.
+const FONT_STACK = "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 // Content-ID of the inline logo; mailer.js attaches backend/assets/logo-web.png under it.
 const LOGO_CID = 'rubamin-logo';
 
@@ -54,6 +57,29 @@ function textToHtmlParagraphs(text) {
  * @param {string} [params.layout.headerHtml] - safe HTML shown right of the logo
  * @param {string} [params.layout.footerHtml] - safe HTML footer under the card
  */
+/**
+ * A simple button: solid colour, slightly rounded corners (3px), normal
+ * height. The padding sits on the table cell (Outlook ignores padding on
+ * links), so it looks the same in Outlook, Gmail and on phones. A plain
+ * copy of the link follows for clients that block buttons.
+ * @param {{label: string, url: string}} cta
+ * @param {string} color - #rrggbb
+ * @param {number} [marginTop] - space above the button (px)
+ */
+function buttonHtml(cta, colorIn, marginTop = 16) {
+  // No / bad colour saved -> the brand colour (same as the line on top).
+  const color = /^#[0-9a-f]{6}$/i.test(String(colorIn || '')) ? colorIn : BRAND_COLOR;
+  const url = escapeHtml(cta.url);
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:${marginTop}px 0 0; border-collapse:collapse;">
+                  <tr>
+                    <td align="center" bgcolor="${color}" style="background-color:${color}; border-radius:3px; padding:9px 20px;">
+                      <a href="${url}" target="_blank" rel="noopener" style="color:#ffffff; font-family:${FONT_STACK}; font-size:14px; font-weight:600; line-height:18px; text-decoration:none;">${escapeHtml(cta.label)}</a>
+                    </td>
+                  </tr>
+                </table>
+                <div style="margin:8px 0 0; font-family:${FONT_STACK}; font-size:12px; line-height:1.5; color:${MUTED_COLOR};">If the button does not open, copy this link into your browser:<br/><a href="${url}" style="color:${color}; word-break:break-all;">${url}</a></div>`;
+}
+
 function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, accentColor, layout }) {
   const year = new Date().getFullYear();
   const logoSrc = layout ? layout.logoSrc : `cid:${LOGO_CID}`;
@@ -68,8 +94,8 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
                     </td>`
     : '';
   const headerCellStyle = layout
-    ? `vertical-align:middle; text-align:${logoSrc ? 'right' : 'left'}; font-size:13px; color:${TEXT_COLOR};`
-    : `vertical-align:middle; text-align:right; font-weight:700; font-size:13px; letter-spacing:1.5px; text-transform:uppercase; color:${BRAND_COLOR};`;
+    ? `vertical-align:middle; text-align:${logoSrc ? 'right' : 'left'}; font-family:${FONT_STACK}; font-size:13px; color:${TEXT_COLOR};`
+    : `vertical-align:middle; text-align:right; font-family:${FONT_STACK}; font-weight:700; font-size:13px; letter-spacing:1.5px; text-transform:uppercase; color:${BRAND_COLOR};`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -78,7 +104,7 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${escapeHtml(BRAND_NAME)}</title>
   </head>
-  <body style="margin:0; padding:0; background-color:#f1f5f9; font-family:Segoe UI, Roboto, Helvetica, Arial, sans-serif;">
+  <body style="margin:0; padding:0; background-color:#f1f5f9; font-family:${FONT_STACK};">
     ${preheader ? `<div style="display:none; max-height:0; overflow:hidden; opacity:0;">${escapeHtml(preheader)}</div>` : ''}
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f9; padding:24px 12px;">
       <tr>
@@ -95,21 +121,14 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
               </td>
             </tr>
             <tr>
-              <td style="background-color:#ffffff; border:1px solid ${BORDER_COLOR};border-top:4px solid ${accentColor || BRAND_COLOR}; border-radius:4px; padding:28px;">
-                ${heading ? `<h1 style="margin:0 0 16px; font-size:19px; color:${BRAND_COLOR};">${escapeHtml(heading)}</h1>` : ''}
-                <div style="font-size:14.5px; line-height:1.6; color:${TEXT_COLOR};">${bodyHtml}</div>
-                ${cta ? `
-                <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:24px;">
-                  <tr>
-                    <td style="border-radius:4px; background-color:${accentColor || BRAND_COLOR};">
-                      <a href="${escapeHtml(cta.url)}" style="display:inline-block; padding:11px 22px; font-size:14px; font-weight:600; color:#ffffff; text-decoration:none;">${escapeHtml(cta.label)}</a>
-                    </td>
-                  </tr>
-                </table>` : ''}
+              <td style="background-color:#ffffff; border:1px solid ${BORDER_COLOR};border-top:4px solid ${accentColor || BRAND_COLOR}; border-radius:4px; padding:28px; font-family:${FONT_STACK};">
+                ${heading ? `<h1 style="margin:0 0 16px; font-family:${FONT_STACK}; font-size:19px; color:${BRAND_COLOR};">${escapeHtml(heading)}</h1>` : ''}
+                <div style="font-family:${FONT_STACK}; font-size:14.5px; line-height:1.6; color:${TEXT_COLOR};">${bodyHtml}</div>
+                ${cta ? buttonHtml(cta, accentColor || BRAND_COLOR, 24) : ''}
               </td>
             </tr>
             <tr>
-              <td style="padding:20px 8px 0; text-align:center; font-size:12px; color:${MUTED_COLOR};">
+              <td style="padding:20px 8px 0; text-align:center; font-family:${FONT_STACK}; font-size:12px; color:${MUTED_COLOR};">
                 ${footerHtml}
                 ${footerNote ? `<br/>${escapeHtml(footerNote)}` : ''}
               </td>
@@ -122,4 +141,4 @@ function buildEmailHtml({ preheader = '', heading, bodyHtml, cta, footerNote, ac
 </html>`;
 }
 
-module.exports = { buildEmailHtml, textToHtmlParagraphs, escapeHtml, LOGO_CID };
+module.exports = { buildEmailHtml, buttonHtml, textToHtmlParagraphs, escapeHtml, LOGO_CID, BRAND_COLOR, FONT_STACK };

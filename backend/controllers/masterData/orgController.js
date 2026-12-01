@@ -1,7 +1,7 @@
 const { sql, connectDB } = require('../../config/db');
 const { columnFilterSql } = require('../../utils/columnFilters');
 const { normalizeProfitCenter } = require('../../utils/profitCenter');
-const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
 
 const REQUIRED_FIELDS = ['company_code', 'company_name', 'profit_center', 'plant_location', 'department', 'business_unit'];
@@ -30,6 +30,10 @@ const listOrgs = async (req, res) => {
       SELECT COUNT(*) AS totalCount FROM tbl_organization
       WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${countFilters}
     `);
+    // Footer "filtered from N total": only counted when a search / column filter is set.
+    const unfilteredCount = hasListFilters(req.query, ORG_FILTER_COLUMNS, ['search'])
+      ? (await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_organization')).recordset[0].totalCount
+      : countResult.recordset[0].totalCount;
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
@@ -45,7 +49,7 @@ const listOrgs = async (req, res) => {
     `);
 
     return res.status(200).json(
-      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, rows: listResult.recordset })
+      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, unfilteredCount, rows: listResult.recordset })
     );
   } catch (error) {
     console.error('Failed to list org master rows:', error);

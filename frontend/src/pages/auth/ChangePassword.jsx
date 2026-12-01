@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import PasswordField from '../../components/auth/PasswordField';
@@ -7,7 +8,8 @@ import PasswordChecklist from '../../components/auth/PasswordChecklist';
 const EMPTY_FORM = { current_password: '', new_password: '', confirm_password: '' };
 
 const ChangePassword = () => {
-  const { user, applySession } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const [form, setForm] = useState(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -31,10 +33,14 @@ const ChangePassword = () => {
     setLoading(true);
     try {
       const response = await api.post('/auth/change-password', form);
-      // The change ends every older session, including this one's token.
-      applySession(response.data.token, response.data.user);
-      setMessage(response.data.message);
+      // The change ends every older session. Sign this one out too, so the
+      // user logs in again with the new password.
       setForm(EMPTY_FORM);
+      logout();
+      navigate('/login', {
+        replace: true,
+        state: { notice: `${response.data.message || 'Password changed.'} Please log in again with your new password.` }
+      });
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to change password.');
     } finally {

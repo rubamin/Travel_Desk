@@ -7,6 +7,7 @@ import QuoteRequestDetails, { quoteNumberLabel } from '../../components/quotatio
 import { rupees } from '../../utils/currency';
 import useNoAccessRedirect from '../../hooks/useNoAccessRedirect';
 import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
+import TableFooter from '../../components/common/TableFooter';
 
 const STATUS_BADGE = {
   Sent: 'bg-secondary',
@@ -98,6 +99,13 @@ const QuotationComparison = () => {
   // Request-derived values (journeys / stays / cars) for the service being quoted.
   const selectedService = manualForm.serviceType || services[0];
   const selectedDetails = details[selectedService] || null;
+
+  const shownQuotations = filterRows(quotations, cf.debounced, {
+    service: (q) => q.service, vendor: (q) => `${q.vendor_name || ''} ${q.vendor_code || ''}`,
+    number: (q) => q.quotation_number, route: (q) => `${q.from_location} ${q.to_location}`,
+    date: (q) => formatDate(q.travel_date || details[q.service]?.travelDate), no: (q) => q.flight_train_car_no,
+    amount: (q) => q.amount_gst_inclusive, status: (q) => q.quote_status
+  }, ['service', 'status']);
 
   const handleManualChange = (e) => {
     const { name, value } = e.target;
@@ -209,6 +217,7 @@ const QuotationComparison = () => {
         <table className="table table-hover align-middle bg-white">
           <thead>
             <tr>
+              <th>Sr. No</th>
               <th>For</th>
               <th>Vendor</th>
               <th>Quotation #</th>
@@ -219,16 +228,12 @@ const QuotationComparison = () => {
               <th>Status</th>
               {(canManage || canBhDecide) && <th></th>}
             </tr>
-            <FilterRow columns={[{ key: 'service', options: [...new Set(quotations.map((q) => q.service).filter(Boolean))] }, { key: 'vendor' }, { key: 'number' }, { key: 'route' }, { key: 'date', placeholder: 'dd-mm-yyyy' }, { key: 'no' }, { key: 'amount' }, { key: 'status', options: [...new Set(quotations.map((q) => q.quote_status).filter(Boolean))] }, ...((canManage || canBhDecide) ? [null] : [])]} {...cf.rowProps} />
+            <FilterRow columns={[null, { key: 'service', options: [...new Set(quotations.map((q) => q.service).filter(Boolean))] }, { key: 'vendor' }, { key: 'number' }, { key: 'route' }, { key: 'date', placeholder: 'dd-mm-yyyy' }, { key: 'no' }, { key: 'amount' }, { key: 'status', options: [...new Set(quotations.map((q) => q.quote_status).filter(Boolean))] }, ...((canManage || canBhDecide) ? [null] : [])]} {...cf.rowProps} />
           </thead>
           <tbody>
-            {filterRows(quotations, cf.debounced, {
-              service: (q) => q.service, vendor: (q) => `${q.vendor_name || ''} ${q.vendor_code || ''}`,
-              number: (q) => q.quotation_number, route: (q) => `${q.from_location} ${q.to_location}`,
-              date: (q) => formatDate(q.travel_date || details[q.service]?.travelDate), no: (q) => q.flight_train_car_no,
-              amount: (q) => q.amount_gst_inclusive, status: (q) => q.quote_status
-            }, ['service', 'status']).map((q) => (
+            {shownQuotations.map((q, index) => (
               <tr key={q.quote_id} className={q.quote_status === 'Pending BH Approval' ? 'table-warning' : ''}>
+                <td className="text-muted">{index + 1}</td>
                 <td><span className="badge bg-light text-dark border">{q.service}</span></td>
                 <td>{q.vendor_name || q.vendor_code} {q.is_hr_entered && <span className="badge bg-light text-dark border ms-1">Admin / HR-entered</span>}</td>
                 <td>{q.quotation_number}</td>
@@ -280,11 +285,12 @@ const QuotationComparison = () => {
               </tr>
             ))}
             {quotations.length === 0 && (
-              <tr><td colSpan={canManage || canBhDecide ? 9 : 8} className="text-center text-muted py-4">No quotations yet{canManage ? ' — send this request to vendors first.' : '.'}</td></tr>
+              <tr><td colSpan={canManage || canBhDecide ? 10 : 9} className="text-center text-muted py-4">No quotations yet{canManage ? ' — send this request to vendors first.' : '.'}</td></tr>
             )}
           </tbody>
         </table>
       </div>
+      <TableFooter className="mb-3" total={shownQuotations.length} unfilteredTotal={quotations.length} filtered={cf.active} />
     </div>
   );
 };

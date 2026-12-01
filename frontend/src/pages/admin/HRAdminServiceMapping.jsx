@@ -5,6 +5,7 @@ import MultiCheckSelect from '../../components/common/MultiCheckSelect';
 import { isoDateToDisplay } from '../../utils/dateFormat';
 import { EXPENSE_MODULE_ENABLED } from '../../utils/features';
 import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
+import TableFooter from '../../components/common/TableFooter';
 
 const FINANCE = 'Finance';
 
@@ -345,6 +346,7 @@ const HRAdminServiceMapping = () => {
             <table className="table table-bordered align-middle mb-0">
               <thead>
                 <tr>
+                  <th style={headStyle}>Sr. No</th>
                   <th style={headStyle}>Service</th>
                   <th style={headStyle}>Profit Centers</th>
                   <th style={headStyle}>Responsible Person</th>
@@ -352,11 +354,12 @@ const HRAdminServiceMapping = () => {
                   <th style={headStyle}>Alternate</th>
                   <th style={{ ...headStyle, width: 1 }}></th>
                 </tr>
-                <FilterRow columns={[{ key: 'service', options: SERVICES.map((x) => ({ value: x.label, label: x.label })) }, { key: 'profit_centers' }, { key: 'person' }, { key: 'email' }, { key: 'alternate' }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'service', options: SERVICES.map((x) => ({ value: x.label, label: x.label })) }, { key: 'profit_centers' }, { key: 'person' }, { key: 'email' }, { key: 'alternate' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {visibleGroups.map((g) => (
+                {visibleGroups.map((g, index) => (
                   <tr key={g.group_key} className={g.user_active ? '' : 'text-muted'}>
+                    <td className="text-muted">{index + 1}</td>
                     <td>{serviceLabel(g.service_type)}</td>
                     <td>
                       {g.profit_centers.map((pc) => (
@@ -384,11 +387,12 @@ const HRAdminServiceMapping = () => {
                   </tr>
                 ))}
                 {visibleGroups.length === 0 && (
-                  <tr><td colSpan={6} className="text-center text-muted py-4">{groups.length ? 'No row matches the search / filters.' : 'No active mappings yet.'}</td></tr>
+                  <tr><td colSpan={7} className="text-center text-muted py-4">{groups.length ? 'No row matches the search / filters.' : 'No active mappings yet.'}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
+          <TableFooter total={visibleGroups.length} unfilteredTotal={groups.length} filtered={cf.active || q !== ''} />
         </div>
       </div>
 
@@ -418,6 +422,7 @@ const HRAdminServiceMapping = () => {
               <table className="table table-sm table-bordered mb-0">
                 <thead className="table-light">
                   <tr>
+                    <th>Sr. No</th>
                     <th>Service</th>
                     <th>Assigned Admin / HR</th>
                     <th>Matched On</th>
@@ -425,8 +430,9 @@ const HRAdminServiceMapping = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {resolveResult.services.map((s) => (
+                  {resolveResult.services.map((s, index) => (
                     <tr key={s.serviceType} className={s.assignedHRAdminUserId ? '' : 'table-warning'}>
+                      <td className="text-muted">{index + 1}</td>
                       <td>{serviceLabel(s.serviceType)}</td>
                       <td>{s.assignedHRAdminName ? `${s.assignedHRAdminName} (${s.assignedHRAdminEmployeeCode})` : '— unassigned —'}</td>
                       <td>{s.matchedOn || '—'}</td>

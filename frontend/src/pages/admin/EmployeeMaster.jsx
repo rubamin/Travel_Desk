@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import ProfitCenterSelect from '../../components/common/ProfitCenterSelect';
 import DateInput from '../../components/common/DateInput';
@@ -41,6 +41,9 @@ const EmployeeMaster = () => {
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [search, setSearch] = useState('');
   // '' = all, 'active', 'inactive', 'locked' — "Inactive" is where bulk-uploaded
   // employees wait; "locked" lists accounts blocked after too many wrong
@@ -71,6 +74,8 @@ const EmployeeMaster = () => {
       const response = await api.get('/admin/employees', { params: { page, pageSize: 10, search, status: statusFilter, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load employees.');
     } finally {
@@ -422,6 +427,7 @@ const EmployeeMaster = () => {
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th>Sr. No</th>
                   <th style={{ width: 1 }}>
                     <input
                       type="checkbox"
@@ -442,11 +448,12 @@ const EmployeeMaster = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[null, { key: 'code' }, { key: 'name' }, { key: 'email', placeholder: 'Email / mobile' }, { key: 'role', options: ROLES.map((r) => ({ value: r, label: roleLabel(r) })) }, { key: 'dob', placeholder: 'dd-mm-yyyy' }, { key: 'manager' }, { key: 'business_head' }, null, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, null, { key: 'code' }, { key: 'name' }, { key: 'email', placeholder: 'Email / mobile' }, { key: 'role', options: ROLES.map((r) => ({ value: r, label: roleLabel(r) })) }, { key: 'dob', placeholder: 'dd-mm-yyyy' }, { key: 'manager' }, { key: 'business_head' }, null, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row, index) => (
                   <tr key={row.id} className={row.is_active ? '' : 'text-muted'}>
+                    <td className="text-muted">{(page - 1) * 10 + index + 1}</td>
                     <td>
                       {!isActive(row) && (
                         <input
@@ -504,13 +511,22 @@ const EmployeeMaster = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && !loading && (
-                  <tr><td colSpan={10} className="text-center text-muted py-4">No employees found.</td></tr>
+                  <tr><td colSpan={11} className="text-center text-muted py-4">No employees found.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active || search.trim() !== '' || statusFilter !== ''}
+            page={page}
+            pageSize={10}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            loading={loading}
+          />
         </div>
       </div>
     </div>

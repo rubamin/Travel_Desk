@@ -203,6 +203,179 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
   );
 };
 
+/**
+ * One ticket / document for SEVERAL bookings at once — e.g. one PDF with
+ * both train journeys, or one confirmation for 2 hotels. HR ticks the
+ * bookings, uploads the file once, and enters the amount per booking
+ * (or one total, split equally). Each booking is then saved through the
+ * same endpoint and checks as a single card (policy limit, quotation
+ * rules), one after the other.
+ */
+const BulkUploadCard = ({ requestId, items, policy, vendors, onSaved }) => {
+  const [picked, setPicked] = useState([]);
+  const [files, setFiles] = useState([]);
+  const [remarks, setRemarks] = useState('');
+  const [pnr, setPnr] = useState('');
+  const [vendorId, setVendorId] = useState('');
+  const [amounts, setAmounts] = useState({});
+  const [total, setTotal] = useState('');
+  const [deviationReason, setDeviationReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  const keyOf = (i) => `${i.itemType}:${i.itemId}`;
+  const chosen = items.filter((i) => picked.includes(keyOf(i)));
+  const services = [...new Set(chosen.map((i) => quoteServiceOf(i.serviceType)))];
+  const vendorChoices = vendors.filter((v) => !v.services || services.every((s) => v.services.includes(s)));
+
+  const toggle = (item) => {
+    const k = keyOf(item);
+    setPicked((list) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k]));
+  };
+
+  // Split one total equally (paise rounding goes on the first booking).
+  const splitTotal = () => {
+    const t = Number(total);
+    if (!chosen.length || !Number.isFinite(t) || t <= 0) return;
+    const each = Math.floor((t / chosen.length) * 100) / 100;
+    const first = Math.round((t - each * (chosen.length - 1)) * 100) / 100;
+    setAmounts(Object.fromEntries(chosen.map((i, idx) => [keyOf(i), String(idx === 0 ? first : each)])));
+  };
+
+  // Policy check per service, same rule as a single card.
+  const overServices = services.filter((svc) => {
+    const p = policy[svc];
+    if (!p || p.quoteFinalized || p.cap === null || p.cap === undefined) return false;
+    let t = Number(p.total || 0);
+    chosen.filter((i) => quoteServiceOf(i.serviceType) === svc).forEach((i) => {
+      const typed = amounts[keyOf(i)];
+      if (typed !== undefined && typed !== '') t = t - Number(i.amount || 0) + Number(typed);
+    });
+    return t > p.cap;
+  });
+
+  const save = async (e) => {
+    e.preventDefault();
+    setMessage(null);
+    if (chosen.length < 2) { setMessage({ type: 'danger', text: 'Tick at least 2 bookings this ticket / document is for.' }); return; }
+    if (files.length === 0 && !remarks.trim()) { setMessage({ type: 'danger', text: 'Upload the ticket / document or write remarks — at least one is required.' }); return; }
+    const missing = chosen.filter((i) => {
+      const p = policy[quoteServiceOf(i.serviceType)];
+      const needs = p && !p.quoteFinalized && (i.amount === null || i.amount === undefined);
+      return needs && !(amounts[keyOf(i)] > 0);
+    });
+    if (missing.length) { setMessage({ type: 'danger', text: `Enter the amount (incl. GST) for: ${missing.map((i) => i.label).join(', ')}.` }); return; }
+    if (overServices.length && !deviationReason.trim()) { setMessage({ type: 'danger', text: `${overServices.join(', ')} is above the policy limit — write the reason for the deviation.` }); return; }
+
+    setSaving(true);
+    const done = [];
+    try {
+      for (const item of chosen) {
+        const formData = new FormData();
+        formData.append('itemType', item.itemType);
+        formData.append('itemId', item.itemId);
+        if (files[0]) formData.append('ticketFile', files[0]);
+        const note = remarks.trim() ? `${remarks.trim()} (same ticket for: ${chosen.map((i) => i.label).join(', ')})` : '';
+        if (note) formData.append('hrRemarks', note.slice(0, 1000));
+        if (pnr) formData.append('pnrBookingId', pnr);
+        if (vendorId) formData.append('vendorId', vendorId);
+        const a = amounts[keyOf(item)];
+        if (a !== undefined && a !== '') formData.append('amount', String(Number(a)));
+        if (overServices.includes(quoteServiceOf(item.serviceType))) formData.append('deviationReason', deviationReason.trim());
+        // eslint-disable-next-line no-await-in-loop
+        await api.post(`/hr/requests/${requestId}/upload-ticket`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        done.push(item.label);
+      }
+      setMessage({ type: overServices.length ? 'warning' : 'success', text: `Saved for ${done.length} bookings: ${done.join(', ')}.${overServices.length ? ' Above policy — when you approve, the request goes through the Policy Deviation workflow.' : ''}` });
+      setPicked([]); setFiles([]); setRemarks(''); setPnr(''); setVendorId(''); setAmounts({}); setTotal(''); setDeviationReason('');
+    } catch (err) {
+      const why = err.response?.data?.message || 'Failed to save.';
+      setMessage({ type: 'danger', text: done.length ? `Saved for ${done.join(', ')}; stopped at the next one: ${why}` : why });
+    } finally {
+      setSaving(false);
+      if (done.length) onSaved();
+    }
+  };
+
+  return (
+    <div className="card border-0 shadow-sm mb-4 border-start border-4 border-primary">
+      <div className="card-body">
+        <h6 className="fw-semibold mb-1">Same ticket for several bookings</h6>
+        <p className="small text-muted mb-3">One PDF / confirmation covers more than one journey, hotel or car? Tick them, upload it once — it is saved on every ticked booking.</p>
+        <form onSubmit={save}>
+          <div className="d-flex flex-wrap gap-2 mb-3">
+            {items.map((i) => (
+              <label key={keyOf(i)} className={`btn btn-sm ${picked.includes(keyOf(i)) ? 'btn-primary' : 'btn-outline-secondary'}`}>
+                <input type="checkbox" className="form-check-input me-1" checked={picked.includes(keyOf(i))} onChange={() => toggle(i)} />
+                {i.label}
+              </label>
+            ))}
+          </div>
+
+          {chosen.length > 0 && (
+            <div className="row g-3">
+              <div className="col-md-6"><FileDropzone label="Ticket / Document (one file for all ticked)" multiple={false} files={files} onChange={setFiles} /></div>
+              <div className="col-md-6">
+                <label className="form-label">Admin / HR Remarks</label>
+                <textarea className="form-control" rows="3" maxLength={700} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="e.g. Both journeys on one PNR" />
+              </div>
+              <div className="col-md-4">
+                <label className="form-label">PNR / Booking ID</label>
+                <input className="form-control" value={pnr} onChange={(e) => setPnr(e.target.value)} />
+              </div>
+              <div className="col-md-4">
+                <label className="form-label">Vendor (optional)</label>
+                <select className="form-select" value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
+                  <option value="">— No vendor —</option>
+                  {vendorChoices.map((v) => <option key={v.id} value={v.id}>{v.vendor_name} ({v.vendor_code})</option>)}
+                </select>
+              </div>
+              <div className="col-md-4">
+                <label className="form-label">Total amount incl. GST (₹)</label>
+                <div className="input-group">
+                  <input type="number" step="0.01" min="0.01" className="form-control" value={total} onChange={(e) => setTotal(e.target.value)} />
+                  <button type="button" className="btn btn-outline-secondary" onClick={splitTotal} disabled={!total}>Split equally</button>
+                </div>
+              </div>
+              <div className="col-12">
+                <table className="table table-sm align-middle mb-0">
+                  <thead className="table-light"><tr><th style={{ width: 60 }}>Sr. No</th><th>Booking</th><th style={{ width: 220 }}>Amount incl. GST (₹)</th></tr></thead>
+                  <tbody>
+                    {chosen.map((i, idx) => (
+                      <tr key={keyOf(i)}>
+                        <td className="text-muted">{idx + 1}</td>
+                        <td>{i.label} <span className="badge bg-light text-dark border ms-1">{i.serviceType}</span></td>
+                        <td>
+                          <input type="number" step="0.01" min="0.01" className="form-control form-control-sm" value={amounts[keyOf(i)] ?? ''}
+                            placeholder={i.amount !== null && i.amount !== undefined ? `Entered: ${rupees(i.amount)}` : ''}
+                            onChange={(e) => setAmounts((m) => ({ ...m, [keyOf(i)]: e.target.value }))} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {overServices.length > 0 && (
+                <div className="col-12">
+                  <div className="alert alert-danger py-2 mb-2">Above policy: {overServices.map((s) => `${s} (limit ${rupees(policy[s].cap)})`).join(', ')}. You can still save it — when you approve, the request goes through the Policy Deviation workflow.</div>
+                  <label className="form-label">Reason for deviation <span className="text-danger">*</span></label>
+                  <textarea className="form-control" rows="2" maxLength={1000} value={deviationReason} onChange={(e) => setDeviationReason(e.target.value)} />
+                </div>
+              )}
+              <div className="col-12 text-end">
+                <button className={`btn ${overServices.length ? 'btn-danger' : 'btn-primary'}`} type="submit" disabled={saving}>
+                  {saving ? 'Saving...' : `Save for ${chosen.length} booking${chosen.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+        {message && <div className={`alert alert-${message.type} mt-3 mb-0 py-2`}>{message.text}</div>}
+      </div>
+    </div>
+  );
+};
+
 const HRUploadTicket = () => {
   const { id } = useParams();
   const [vendors, setVendors] = useState([]);
@@ -273,6 +446,10 @@ const HRUploadTicket = () => {
 
       {items.length === 0 && !error && (
         <div className="alert alert-light border">No bookings on this request are mapped to you.</div>
+      )}
+
+      {items.length > 1 && (
+        <BulkUploadCard requestId={id} items={items} policy={policy} vendors={vendors} onSaved={load} />
       )}
 
       {items.map((item) => (

@@ -77,6 +77,12 @@ const TravelRequestForm = () => {
         if (!isMounted) return;
         const r = response.data.request;
 
+        // Drafts saved from Book Travel (any step) continue there.
+        if (response.data.canContinueDraft) {
+          navigate(`/travel-request?draft=${editId}`, { replace: true });
+          return;
+        }
+
         if (!response.data.canEdit) {
           setMessage('This request can no longer be edited (only Draft or Needs More Info requests can be).');
           return;

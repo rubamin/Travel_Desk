@@ -10,7 +10,7 @@ const { ROLES } = require('../utils/rbac');
 const { isQuotationMandatory } = require('../utils/vendorTypes');
 const { rupees } = require('../utils/policyCaps');
 const {
-  roleLabel, startTicketDeviation, advanceTicketDeviation, notifyMappedHrAdmins
+  roleLabel, startTicketDeviation, advanceTicketDeviation, notifyMappedHrAdmins, businessHeadForRequest
 } = require('../utils/approvalWorkflow');
 const { quoteServiceOf, getBookingItems, servicePolicyStatus } = require('../utils/bookingItems');
 const {
@@ -709,6 +709,17 @@ const getHrStep = async (req, res) => {
         missing: []
       };
     });
+    // "Send to Business Head before booking": who that is, and earlier rounds.
+    if (isHrSide && status.stepOpen) {
+      const bh = await businessHeadForRequest(pool, Number(id));
+      status.businessHead = { name: bh.name, available: !bh.error, reason: bh.error };
+    }
+    status.referrals = (await pool.request().input('id', sql.Int, id).query(`
+      SELECT al.action, al.comment, al.acted_at, e.employee_name AS approver_name
+      FROM tbl_approval_log al LEFT JOIN tbl_employees e ON e.id = al.approver_user_id
+      WHERE al.request_id = @id AND al.claim_id IS NULL AND al.workflow_stage = 'HRReferral'
+      ORDER BY al.log_id
+    `)).recordset;
     return res.status(200).json(status);
   } catch (error) {
     console.error('Failed to load the Admin / HR step:', error);

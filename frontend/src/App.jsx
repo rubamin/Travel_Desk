@@ -48,6 +48,9 @@ import DataTools from './pages/admin/DataTools';
 // /uat route is not added.
 const uatLoader = import.meta.glob('./uat/UatTesting.jsx')['./uat/UatTesting.jsx'];
 const UatTesting = uatLoader ? lazy(uatLoader) : null;
+// Optional local-only Software Tour (frontend/src/tour is not in git).
+const tourLoader = import.meta.glob('./tour/SoftwareTour.jsx')['./tour/SoftwareTour.jsx'];
+const SoftwareTour = tourLoader ? lazy(tourLoader) : null;
 
 const SIDEBAR_COLLAPSED_KEY = 'td_sidebar_collapsed';
 const MOBILE_QUERY = '(max-width: 767.98px)';
@@ -433,6 +436,21 @@ const App = () => {
                     <AppLayout>
                       <Suspense fallback={<p className="p-4 text-muted">Loading…</p>}>
                         <UatTesting />
+                      </Suspense>
+                    </AppLayout>
+                  </ProtectedRoute>
+                }
+              />
+            )}
+
+            {SoftwareTour && (
+              <Route
+                path="/tour"
+                element={
+                  <ProtectedRoute>
+                    <AppLayout>
+                      <Suspense fallback={<p className="p-4 text-muted">Loading…</p>}>
+                        <SoftwareTour />
                       </Suspense>
                     </AppLayout>
                   </ProtectedRoute>

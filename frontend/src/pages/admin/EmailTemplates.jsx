@@ -3,6 +3,7 @@ import api from '../../services/api';
 import RichTextEditor from '../../components/admin/RichTextEditor';
 import { formatDateTime } from '../../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
+import TableFooter from '../../components/common/TableFooter';
 
 // Main Admin > Email Templates.
 // The list of e-mails is fixed by the system (no add / delete). The admin
@@ -52,8 +53,8 @@ const PreviewPane = ({ preview, error }) => (
     </div>
     <div className="card-body p-0">
       {error && <div className="alert alert-warning m-2 py-2 small">{error}</div>}
-      {/* sandbox: the preview can never run scripts */}
-      <iframe title="E-mail preview" sandbox="" srcDoc={preview.html} style={{ width: '100%', height: 640, border: 0 }} />
+      {/* sandbox: the preview can never run scripts; links may open in a new tab */}
+      <iframe title="E-mail preview" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={preview.html} style={{ width: '100%', height: 640, border: 0 }} />
     </div>
   </div>
 );
@@ -120,12 +121,15 @@ const TemplateList = ({ templates: allTemplates, onEdit, onChanged }) => {
     text: (t) => (t.isCustomized ? 'Edited' : 'Default')
   }, ['send', 'text']);
   const groups = [...new Set(templates.map((t) => t.group))];
+  // Sr. No runs on across the group headings, in the order shown.
+  const srByKey = new Map(groups.flatMap((g) => templates.filter((t) => t.group === g)).map((t, i) => [t.key, i + 1]));
   return (
     <div className="card">
       <div className="table-responsive">
         <table className="table table-hover align-middle mb-0">
           <thead className="table-light">
             <tr>
+              <th>Sr. No</th>
               <th style={{ width: '21%' }}>E-mail</th>
               <th>When the system sends it</th>
               <th style={{ width: '15%' }}>Sent to</th>
@@ -133,19 +137,20 @@ const TemplateList = ({ templates: allTemplates, onEdit, onChanged }) => {
               <th style={{ width: '11%' }}>Text</th>
               <th style={{ width: '7%' }} />
             </tr>
-            <FilterRow columns={[{ key: 'email', placeholder: 'Name / subject' }, { key: 'trigger' }, { key: 'recipient' }, { key: 'send', options: ['Sending', 'Stopped', 'Always on'] }, { key: 'text', options: ['Default', 'Edited'] }, null]} {...cf.rowProps} />
+            <FilterRow columns={[null, { key: 'email', placeholder: 'Name / subject' }, { key: 'trigger' }, { key: 'recipient' }, { key: 'send', options: ['Sending', 'Stopped', 'Always on'] }, { key: 'text', options: ['Default', 'Edited'] }, null]} {...cf.rowProps} />
           </thead>
           <tbody>
             {groups.length === 0 && (
-              <tr><td colSpan={6} className="text-center text-muted py-4">No e-mail matches the filters.</td></tr>
+              <tr><td colSpan={7} className="text-center text-muted py-4">No e-mail matches the filters.</td></tr>
             )}
             {groups.map((group) => (
               <React.Fragment key={group}>
                 <tr className="table-light">
-                  <td colSpan={6} className="fw-semibold small text-uppercase text-muted">{group}</td>
+                  <td colSpan={7} className="fw-semibold small text-uppercase text-muted">{group}</td>
                 </tr>
                 {templates.filter((t) => t.group === group).map((t) => (
                   <tr key={t.key} className={t.isEnabled ? '' : 'table-secondary'}>
+                    <td className="text-muted">{srByKey.get(t.key)}</td>
                     <td>
                       <div className="fw-semibold">{t.name}</div>
                       <div className="small text-muted">{t.subject}</div>
@@ -169,6 +174,7 @@ const TemplateList = ({ templates: allTemplates, onEdit, onChanged }) => {
           </tbody>
         </table>
       </div>
+      <TableFooter className="px-3 pb-3" total={templates.length} unfilteredTotal={(allTemplates || []).length} filtered={cf.active} />
     </div>
   );
 };
@@ -177,7 +183,7 @@ const TemplateList = ({ templates: allTemplates, onEdit, onChanged }) => {
 
 const TemplateEditor = ({ templateKey, onBack, onSaved }) => {
   const [template, setTemplate] = useState(null);
-  const [form, setForm] = useState({ subject: '', heading: '', bodyHtml: '' });
+  const [form, setForm] = useState({ subject: '', heading: '', bodyHtml: '', buttonLabel: '', showButton: true });
   const [message, setMessage] = useState({ type: '', text: '' });
   const [busy, setBusy] = useState(false);
   const editorRef = useRef(null);
@@ -188,7 +194,7 @@ const TemplateEditor = ({ templateKey, onBack, onSaved }) => {
       const response = await api.get(`/admin/email-templates/${templateKey}`);
       const t = response.data.template;
       setTemplate(t);
-      setForm({ subject: t.subject, heading: t.heading || '', bodyHtml: t.bodyHtml });
+      setForm({ subject: t.subject, heading: t.heading || '', bodyHtml: t.bodyHtml, buttonLabel: t.buttonLabel || '', showButton: t.showButton !== false });
     } catch (err) {
       setMessage({ type: 'danger', text: errorText(err, 'Failed to load the e-mail template.') });
     }
@@ -285,6 +291,17 @@ const TemplateEditor = ({ templateKey, onBack, onSaved }) => {
                   Click a value to put it where the cursor is. It is replaced with the real value when the e-mail is sent.
                 </div>
                 <div className="d-flex flex-wrap gap-1 mb-2">
+                  {template.hasButton && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-primary"
+                      title="Puts the button here. Text written after it shows under the button."
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => editorRef.current?.insertText('{{button}}')}
+                    >
+                      {'{{button}}'} <span className="text-muted">· Button position</span>
+                    </button>
+                  )}
                   {template.placeholders.map((p) => (
                     <button
                       key={p.key}
@@ -301,8 +318,28 @@ const TemplateEditor = ({ templateKey, onBack, onSaved }) => {
                 <RichTextEditor ref={editorRef} value={form.bodyHtml} onChange={setBody} minHeight={260} />
               </div>
               {template.hasButton && (
-                <div className="small text-muted">
-                  The button under the body (e.g. &quot;Sign in&quot;, &quot;View Request&quot;) is added by the system with the right link.
+                <div className="border rounded p-2 mt-3 bg-light">
+                  <div className="fw-semibold mb-2">Button</div>
+                  <div className="row g-2 align-items-end">
+                    <div className="col-sm-7">
+                      <label className="form-label small mb-1" htmlFor="tpl-btn">Button text</label>
+                      <input id="tpl-btn" className="form-control form-control-sm" maxLength={60} value={form.buttonLabel}
+                        placeholder={template.defaultButtonLabel || 'Open'} disabled={!form.showButton}
+                        onChange={(e) => setForm((f) => ({ ...f, buttonLabel: e.target.value }))} />
+                    </div>
+                    <div className="col-sm-5">
+                      <div className="form-check form-switch mb-1">
+                        <input id="tpl-btn-show" className="form-check-input" type="checkbox" checked={form.showButton}
+                          onChange={(e) => setForm((f) => ({ ...f, showButton: e.target.checked }))} />
+                        <label className="form-check-label small" htmlFor="tpl-btn-show">Show the button</label>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="small text-muted mt-2">
+                    The link is added by the system. Empty text = &quot;{template.defaultButtonLabel || 'Open'}&quot;.
+                    To move the button, click <strong>{'{{button}}'}</strong> above to put it where the cursor is — text after it shows under the button.
+                    Without {'{{button}}'} the button goes at the end of the body.
+                  </div>
                 </div>
               )}
               <div className="small text-muted mt-1">The logo, header and footer are shared by every e-mail: edit them on the &quot;Logo, header &amp; footer&quot; tab.</div>

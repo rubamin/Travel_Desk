@@ -1,6 +1,6 @@
 const { sql, connectDB } = require('../../config/db');
 const { columnFilterSql } = require('../../utils/columnFilters');
-const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell, parseYesNo, parseAmount } = require('../../utils/spreadsheet');
 const { normalizeCityClass } = require('../../utils/cityClass');
 
@@ -38,6 +38,10 @@ const listPolicies = async (req, res) => {
     const countRequest = pool.request();
     const countFilters = columnFilterSql(countRequest, req.query, HOTEL_FILTER_COLUMNS);
     const countResult = await countRequest.query(`SELECT COUNT(*) AS totalCount FROM tbl_hotel_budget_policy WHERE 1 = 1${countFilters}`);
+    // Footer "filtered from N total": only counted when a search / column filter is set.
+    const unfilteredCount = hasListFilters(req.query, HOTEL_FILTER_COLUMNS, [])
+      ? (await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_hotel_budget_policy')).recordset[0].totalCount
+      : countResult.recordset[0].totalCount;
 
     const listRequest = pool.request();
     listRequest.input('offset', sql.Int, offset);
@@ -52,7 +56,7 @@ const listPolicies = async (req, res) => {
     `);
 
     return res.status(200).json(
-      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, rows: listResult.recordset })
+      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, unfilteredCount, rows: listResult.recordset })
     );
   } catch (error) {
     console.error('Failed to list hotel budget policies:', error);

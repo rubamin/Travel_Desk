@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import api from '../../services/api';
 import FileDropzone from '../booking/FileDropzone';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 /**
  * Downloads an Excel from the server: the empty template of a bulk upload,
@@ -108,6 +109,13 @@ const BulkUploadPanel = ({ onUpload, expectedColumns, onComplete, title = 'Bulk 
     }
   };
 
+  const shownResults = filterRows(report?.results || [], cf.debounced, {
+    row: (r) => r.row,
+    code: (r) => r.code || r.employeeCode || r.vendorCode,
+    status: (r) => r.status,
+    message: (r) => r.message
+  }, ['status']);
+
   return (
     <div className="card border-0 shadow-sm mb-4">
       <div className="card-body">
@@ -170,21 +178,18 @@ const BulkUploadPanel = ({ onUpload, expectedColumns, onComplete, title = 'Bulk 
                 <table className="table table-sm table-bordered mb-0">
                   <thead className="table-light">
                     <tr>
+                      <th>Sr. No</th>
                       <th>Row</th>
                       <th>Code</th>
                       <th>Status</th>
                       <th>Message</th>
                     </tr>
-                    <FilterRow columns={[{ key: 'row' }, { key: 'code' }, { key: 'status', options: [...new Set(report.results.map((r) => r.status))] }, { key: 'message' }]} {...cf.rowProps} />
+                    <FilterRow columns={[null, { key: 'row' }, { key: 'code' }, { key: 'status', options: [...new Set(report.results.map((r) => r.status))] }, { key: 'message' }]} {...cf.rowProps} />
                   </thead>
                   <tbody>
-                    {filterRows(report.results, cf.debounced, {
-                      row: (r) => r.row,
-                      code: (r) => r.code || r.employeeCode || r.vendorCode,
-                      status: (r) => r.status,
-                      message: (r) => r.message
-                    }, ['status']).map((r, i) => (
+                    {shownResults.map((r, i) => (
                       <tr key={`${r.row}-${i}`} className={r.status === 'error' ? 'table-danger' : r.status === 'skipped' || /Warning:/.test(r.message || '') ? 'table-warning' : 'table-success'}>
+                        <td>{i + 1}</td>
                         <td>{r.row}</td>
                         <td>{r.code || r.employeeCode || r.vendorCode || '—'}</td>
                         <td>{r.status}</td>
@@ -194,6 +199,9 @@ const BulkUploadPanel = ({ onUpload, expectedColumns, onComplete, title = 'Bulk 
                   </tbody>
                 </table>
               </div>
+            )}
+            {report.results?.length > 0 && (
+              <TableFooter className="mt-1" total={shownResults.length} unfilteredTotal={report.results.length} filtered={cf.active} />
             )}
           </div>
         )}

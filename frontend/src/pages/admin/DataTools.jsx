@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { formatDateTime } from '../../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../../components/common/ColumnFilters';
+import TableFooter from '../../components/common/TableFooter';
 
 // Main Admin > Data Tools (backend/utils/dataTools.js).
 // For testing and data checks: per module copy the data to a backup,
@@ -135,6 +136,12 @@ const DataTools = () => {
 
   useEffect(() => { load(); }, [load]);
 
+  const visibleModules = filterRows(modules || [], cf.debounced, {
+    module: (m) => `${m.name} ${m.description} ${m.tables.map((t) => t.table).join(' ')}`,
+    rows: (m) => m.totalRows,
+    backup: (m) => (m.backup ? 'Has backup' : 'No backup')
+  }, ['backup']);
+
   const backup = async (mod) => {
     if (mod.backup && !window.confirm(`Replace the existing backup of ${mod.name} (${mod.backup.totalRows} rows from ${formatDateTime(mod.backup.createdAt)}) with a new copy?`)) return;
     setBusyKey(mod.key);
@@ -173,21 +180,19 @@ const DataTools = () => {
             <table className="table align-middle mb-0">
               <thead className="table-light">
                 <tr>
+                  <th>Sr. No</th>
                   <th style={{ width: '30%' }}>Module</th>
                   <th className="text-end">Rows now</th>
                   <th>Backup</th>
                   <th className="text-end">Actions</th>
                 </tr>
-                <FilterRow columns={[{ key: 'module', placeholder: 'Module / table' }, { key: 'rows' }, { key: 'backup', options: ['Has backup', 'No backup'] }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'module', placeholder: 'Module / table' }, { key: 'rows' }, { key: 'backup', options: ['Has backup', 'No backup'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {filterRows(modules, cf.debounced, {
-                  module: (m) => `${m.name} ${m.description} ${m.tables.map((t) => t.table).join(' ')}`,
-                  rows: (m) => m.totalRows,
-                  backup: (m) => (m.backup ? 'Has backup' : 'No backup')
-                }, ['backup']).map((mod) => (
+                {visibleModules.map((mod, index) => (
                   <React.Fragment key={mod.key}>
                     <tr>
+                      <td className="text-muted">{index + 1}</td>
                       <td>
                         <div className="fw-semibold">{mod.name}</div>
                         <div className="small text-muted">{mod.description}</div>
@@ -214,12 +219,13 @@ const DataTools = () => {
                     </tr>
                     {openKey === mod.key && (
                       <tr>
-                        <td colSpan={4} className="bg-light">
+                        <td colSpan={5} className="bg-light">
                           <table className="table table-sm mb-0 small">
-                            <thead><tr><th>Table</th><th className="text-end">Rows now</th><th className="text-end">In backup</th><th className="text-end">Action</th></tr></thead>
+                            <thead><tr><th>Sr. No</th><th>Table</th><th className="text-end">Rows now</th><th className="text-end">In backup</th><th className="text-end">Action</th></tr></thead>
                             <tbody>
-                              {mod.tables.map((t) => (
+                              {mod.tables.map((t, tIndex) => (
                                 <tr key={t.table}>
+                                  <td className="text-muted">{tIndex + 1}</td>
                                   <td>
                                     <code>{t.table}</code>
                                     {t.alsoClears?.length > 0 && <div className="text-muted">Deleting also empties: {t.alsoClears.join(', ')}</div>}
@@ -248,6 +254,7 @@ const DataTools = () => {
               </tbody>
             </table>
           </div>
+          <TableFooter className="px-3 pb-3" total={visibleModules.length} unfilteredTotal={modules.length} filtered={cf.active} />
         </div>
       )}
 

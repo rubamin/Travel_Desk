@@ -1,7 +1,7 @@
 const { sql, connectDB } = require('../../config/db');
 const { columnFilterSql } = require('../../utils/columnFilters');
 const { listProfitCenters, findProfitCenter, notInOrgMasterMessage } = require('../../utils/orgLookup');
-const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
 const { LOGIN_ROLES, ROLE_LABELS, parseRoleInput, assignableRoles } = require('../../utils/rbac');
 const { normalizeMobile } = require('../../utils/phone');
@@ -73,6 +73,10 @@ const listEmployees = async (req, res) => {
       ${EMPLOYEE_FILTER_JOINS}
       WHERE (@searchLike = '%%' OR e.employee_code LIKE @searchLike OR e.employee_name LIKE @searchLike OR e.official_email LIKE @searchLike)${statusSql}${countFilters}
     `);
+    // Footer "filtered from N total": only counted when a search / column filter is set.
+    const unfilteredCount = hasListFilters(req.query, EMPLOYEE_FILTER_COLUMNS, ['search', 'status'])
+      ? (await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_employees')).recordset[0].totalCount
+      : countResult.recordset[0].totalCount;
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
@@ -106,6 +110,7 @@ const listEmployees = async (req, res) => {
         page,
         pageSize,
         totalCount: countResult.recordset[0].totalCount,
+        unfilteredCount,
         rows: listResult.recordset
       })
     );

@@ -21,7 +21,8 @@ const fs = require('fs');
 const path = require('path');
 const { sql, connectDB } = require('../../config/db');
 const { sendMail } = require('../mailer');
-const { buildEmailHtml, escapeHtml, LOGO_CID } = require('../emailTemplate');
+const { buildEmailHtml, buttonHtml, escapeHtml, LOGO_CID, FONT_STACK } = require('../emailTemplate');
+const { getFrontendUrl } = require('../appUrl');
 const { DEFINITIONS, GROUPS, DEFAULT_LAYOUT, getDefinition, triggerText, canDisable } = require('./definitions');
 
 const CACHE_MS = 60 * 1000;
@@ -74,6 +75,13 @@ async function loadFromDb() {
   } catch (error) {
     if (!warnedMissingTables) console.warn('[email templates] Stop / start not available yet (run database/scripts/037):', error.message);
   }
+  // Button text / show-hide per template (041). Missing columns = built-in button.
+  let buttons = [];
+  try {
+    buttons = (await pool.request().query('SELECT template_key, button_label, show_button FROM tbl_email_templates')).recordset;
+  } catch (error) {
+    if (!warnedMissingTables) console.warn('[email templates] Button options not available yet (run database/scripts/041):', error.message);
+  }
   // Line colours (038). Missing columns = the built-in colours.
   let colors = null;
   try {
@@ -81,9 +89,10 @@ async function loadFromDb() {
   } catch (error) {
     if (!warnedMissingTables) console.warn('[email templates] Line colours not available yet (run database/scripts/038):', error.message);
   }
+  const buttonByKey = new Map(buttons.map((b) => [b.template_key, b]));
   return {
     colors,
-    overrides: new Map(templates.recordset.map((row) => [row.template_key, row])),
+    overrides: new Map(templates.recordset.map((row) => [row.template_key, { ...row, ...(buttonByKey.get(row.template_key) || {}) }])),
     statuses: new Map(statuses.map((row) => [row.template_key, row])),
     layoutRow: layout.recordset[0] || null
   };
@@ -151,6 +160,9 @@ async function getTemplate(key) {
     subject: saved?.subject ?? definition.defaults.subject,
     heading: saved?.heading ?? definition.defaults.heading,
     bodyHtml: saved?.body_html ?? definition.defaults.bodyHtml,
+    // Button: own text (null = built-in) and shown or not.
+    buttonLabel: saved?.button_label || null,
+    showButton: saved?.show_button === undefined || saved?.show_button === null ? true : Boolean(saved.show_button),
     isCustomized: Boolean(saved),
     updatedAt: saved?.updated_at || null,
     updatedByName: saved?.updated_by_name || null
@@ -185,11 +197,38 @@ function sanitizeHtml(html) {
     .replace(/(href|src)\s*=\s*(["']?)\s*javascript:[^"'\s>]*\2/gi, '$1="#"');
 }
 
-// Bare <p>, <ul>, <ol> get inline spacing: many mail clients ignore <style>.
+// Bare <p>, <ul>, <ol> get inline spacing and the e-mail font: many mail
+// clients ignore <style> and the font set on outer elements.
 function addInlineSpacing(html) {
   return html
-    .replace(/<p>/gi, '<p style="margin:0 0 12px;">')
-    .replace(/<(ul|ol)>/gi, '<$1 style="margin:0 0 12px; padding-left:22px;">');
+    .replace(/<p>/gi, `<p style="margin:0 0 12px; font-family:${FONT_STACK};">`)
+    .replace(/<(ul|ol)>/gi, `<$1 style="margin:0 0 12px; padding-left:22px; font-family:${FONT_STACK};">`);
+}
+
+/**
+ * Text typed or pasted into the editor often carries the screen's own
+ * font (e.g. <span style="font-family: system-ui; font-size: 16px">),
+ * which made sent e-mails look different from the preview. Drops font
+ * family / size / background from the body so the e-mail font is used.
+ * Monospace (the login-details box) is kept on purpose.
+ */
+function stripEditorFonts(html) {
+  return String(html || '')
+    .replace(/\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi, (m, q, cssIn) => {
+      // Browsers write quotes inside style as &quot; - its ";" is not a separator.
+      const css = cssIn.replace(/&quot;|&#39;/g, "'");
+      const mono = /monospace|consolas|menlo|courier/i.test(css);
+      const kept = css.split(';').map((d) => d.trim()).filter((d) => {
+        if (!d) return false;
+        const name = d.split(':')[0].trim().toLowerCase();
+        if (name === 'font-family' || name === 'font-size') return mono;
+        return !['background-color', 'background', 'font', 'line-height', 'white-space'].includes(name);
+      });
+      return kept.length ? ` style=${q}${kept.join('; ')};${q}` : '';
+    })
+    .replace(/(<font\b[^>]*?)\s(?:face|size)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+    .replace(/(<font\b[^>]*?)\s(?:face|size)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+    .replace(/<span>([\s\S]*?)<\/span>/gi, '$1');
 }
 
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ', '&copy;': '(c)' };
@@ -230,7 +269,9 @@ function logoDataUri(logo) {
 async function renderTemplate(key, vars = {}, options = {}) {
   const definition = requireDefinition(key);
   const savedTemplate = await getTemplate(key);
-  const template = { ...savedTemplate, ...(options.template || {}) };
+  // Unsaved edits (preview / test); a field not sent keeps the saved value.
+  const edits = Object.fromEntries(Object.entries(options.template || {}).filter(([, v]) => v !== undefined));
+  const template = { ...savedTemplate, ...edits };
   const saved = { ...(await getLayout()) };
   const unsaved = { ...(options.layout || {}) };
   // Only a valid colour may replace the saved one.
@@ -238,11 +279,25 @@ async function renderTemplate(key, vars = {}, options = {}) {
   const layout = { ...saved, ...unsaved };
 
   const values = { year: new Date().getFullYear(), ...vars };
-  const bodyHtml = addInlineSpacing(sanitizeHtml(fillPlaceholders(template.bodyHtml, values, true)));
   const heading = fillPlaceholders(template.heading, values, false);
   const subject = fillPlaceholders(template.subject, values, false).replace(/\s+/g, ' ').trim();
   const cta = definition.cta ? definition.cta(values) : null;
-  const validCta = cta && cta.url ? cta : null;
+  const label = String(template.buttonLabel || '').trim();
+  const validCta = cta && cta.url && template.showButton !== false
+    ? { ...cta, label: label || cta.label }
+    : null;
+  const accentColor = definition.group === GROUPS.ACCOUNT ? layout.accountLineColor : layout.lineColor;
+
+  // {{button}} in the body = put the button exactly there (text may follow
+  // it); no {{button}} = the button goes under the body as before.
+  const BUTTON_MARK = '%%TD_BUTTON%%';
+  const rawBody = String(template.bodyHtml || '')
+    // A paragraph holding only {{button}} becomes the button itself.
+    .replace(/<p[^>]*>\s*\{\{\s*button\s*\}\}\s*<\/p>/gi, BUTTON_MARK)
+    .replace(/\{\{\s*button\s*\}\}/gi, BUTTON_MARK);
+  const placedInBody = rawBody.includes(BUTTON_MARK);
+  const bodyHtml = addInlineSpacing(stripEditorFonts(sanitizeHtml(fillPlaceholders(rawBody, values, true))))
+    .split(BUTTON_MARK).join(validCta ? `${buttonHtml(validCta, accentColor, 4)}<div style="height:12px; line-height:12px;">&nbsp;</div>` : '');
 
   const showLogo = Boolean(layout.showLogo && layout.logo);
   const bodyText = htmlToText(bodyHtml);
@@ -250,8 +305,8 @@ async function renderTemplate(key, vars = {}, options = {}) {
     preheader: bodyText.replace(/\s+/g, ' ').slice(0, PREHEADER_LENGTH),
     heading,
     bodyHtml,
-    cta: validCta,
-    accentColor: definition.group === GROUPS.ACCOUNT ? layout.accountLineColor : layout.lineColor,
+    cta: placedInBody ? null : validCta,
+    accentColor,
     layout: {
       logoSrc: showLogo ? (options.forPreview ? logoDataUri(layout.logo) : `cid:${LOGO_CID}`) : null,
       headerHtml: addInlineSpacing(sanitizeHtml(fillPlaceholders(layout.headerHtml, values, true))),
@@ -259,18 +314,31 @@ async function renderTemplate(key, vars = {}, options = {}) {
     }
   });
 
-  const text = [bodyText, validCta ? `${validCta.label}: ${validCta.url}` : null].filter(Boolean).join('\n\n');
+  const text = [bodyText, validCta && !placedInBody ? `${validCta.label}: ${validCta.url}` : null].filter(Boolean).join('\n\n');
   const attachments = showLogo && !options.forPreview
     ? [{ filename: layout.logo.name || 'logo.png', content: Buffer.from(layout.logo.data), contentType: layout.logo.mime, cid: LOGO_CID }]
     : [];
 
-  return { subject, html, text, attachments };
+  // Preview: links open in a new browser tab, not inside the preview box.
+  const finalHtml = options.forPreview ? html.replace('<head>', '<head>\n    <base target="_blank" />') : html;
+
+  return { subject, html: finalHtml, text, attachments };
 }
 
-/** Sample values from the definition, for the preview and test e-mails. */
+const SAMPLE_SITE = 'https://traveldesk.example.com';
+
+/**
+ * Sample values from the definition, for the preview and test e-mails.
+ * Sample links point at this Travel Desk (APP_URL), not the made-up
+ * example address, so the button in a preview / test e-mail opens the app.
+ */
 function sampleValues(key) {
   const definition = requireDefinition(key);
-  return Object.fromEntries(definition.placeholders.map((p) => [p.key, p.sample]));
+  const site = getFrontendUrl();
+  return Object.fromEntries(definition.placeholders.map((p) => [
+    p.key,
+    typeof p.sample === 'string' ? p.sample.split(SAMPLE_SITE).join(site) : p.sample
+  ]));
 }
 
 /**
@@ -309,7 +377,7 @@ async function setTemplateEnabled(key, enabled, userId) {
 
 // ---- saving (Main Admin) --------------------------------------------
 
-async function saveTemplate(key, { subject, heading, bodyHtml }, userId) {
+async function saveTemplate(key, { subject, heading, bodyHtml, buttonLabel, showButton }, userId) {
   requireDefinition(key);
   const request = (await connectDB()).request();
   request.input('key', sql.VarChar(60), key);
@@ -325,6 +393,21 @@ async function saveTemplate(key, { subject, heading, bodyHtml }, userId) {
     WHEN NOT MATCHED THEN INSERT (template_key, subject, heading, body_html, updated_by)
       VALUES (@key, @subject, @heading, @body, @userId);
   `);
+  if (buttonLabel !== undefined || showButton !== undefined) {
+    const b = (await connectDB()).request();
+    b.input('key', sql.VarChar(60), key);
+    b.input('label', sql.NVarChar(60), String(buttonLabel || '').trim() || null);
+    b.input('show', sql.Bit, showButton === false ? 0 : 1);
+    try {
+      await b.query('UPDATE tbl_email_templates SET button_label = @label, show_button = @show WHERE template_key = @key');
+    } catch (error) {
+      if (/Invalid column name '(button_label|show_button)'/i.test(error.message || '')) {
+        invalidateCache();
+        throw new Error('Text saved, but the button options need database/scripts/041_email_button_options.sql to be run first.');
+      }
+      throw error;
+    }
+  }
   invalidateCache();
 }
 

@@ -3,7 +3,7 @@ const { columnFilterSql } = require('../utils/columnFilters');
 const { canBookOnBehalf, GROUP_MAX_COMPANIONS } = require('../utils/rbac');
 const { isEditableStatus } = require('../utils/requestStatus');
 const { writeAuditLog } = require('../utils/auditLog');
-const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../utils/pagination');
 const { getEmployeeProfileById, resolveApproverForEmployee } = require('../utils/employeeProfile');
 const { validatePolicy } = require('../utils/policyValidation');
 const { validateAttachmentFiles, writeAttachmentFilesToDisk, insertAttachmentRows } = require('../utils/attachments');
@@ -32,6 +32,15 @@ const TRAVEL_REQUEST_CTE = `
 )
 `;
 
+// "Pending Manager" is shown as "Pending CMD" while the request waits on
+// the Chairman / CMD (designation in Employee Master: Chairman..., or CMD).
+// Only the label changes — the stored status stays 'Pending Manager'.
+const CMD_DESIGNATION_SQL = (alias) => `(${alias}.designation LIKE 'Chairman%' OR UPPER(LTRIM(RTRIM(${alias}.designation))) = 'CMD')`;
+const STATUS_DISPLAY_SQL = `
+    CASE WHEN tr.status = 'Pending Manager' AND EXISTS (
+      SELECT 1 FROM tbl_employees cmd WHERE cmd.id = tr.approver_user_id AND ${CMD_DESIGNATION_SQL('cmd')}
+    ) THEN 'Pending CMD' END AS status_display`;
+
 const BASE_SELECT = `
   SELECT
     tr.request_id, tr.booking_for, tr.requester_code, req.employee_name AS requester_name,
@@ -42,6 +51,7 @@ const BASE_SELECT = `
     tr.attachment_path, tr.policy_deviation, tr.special_requirement,
     tr.special_requirement_amount, tr.trip_start_date, tr.trip_end_date, tr.car_required, tr.created_at,
     tr.approver_user_id, tr.current_approval_level,
+    ${STATUS_DISPLAY_SQL},
     -- A booking above the policy limit: a ticket Admin / HR entered without
     -- a quotation (database/scripts/027), or a quotation finalized above it.
     -- NULL = none; else Pending (any still open) / Rejected / Approved.
@@ -112,7 +122,9 @@ async function getBudgetCheck(pool, { requesterCode, targetEmployeeCode, tripMod
 // Manager (or that they sent back for more info — resubmitting always
 // routes back through 'Pending Manager' first), nor one the Reporting
 // Manager rejected outright.
-const HR_VISIBLE_STATUS = `tr.status NOT IN ('Draft', 'Pending Manager', 'Needs More Info')`;
+const HR_VISIBLE_STATUS = `(tr.status NOT IN ('Draft', 'Pending Manager', 'Needs More Info')
+  OR EXISTS (SELECT 1 FROM tbl_approval_log hrref WHERE hrref.request_id = tr.request_id
+             AND hrref.claim_id IS NULL AND hrref.workflow_stage = 'HRReferral'))`;
 const MANAGER_REJECTED_EXISTS = `
   EXISTS (
     SELECT 1 FROM tbl_approval_log al
@@ -263,6 +275,24 @@ const listRequests = async (req, res) => {
       LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
       WHERE ${whereClause} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}${countFilters}
     `);
+    const totalCount = countResult.recordset[0].totalCount;
+
+    // Footer "filtered from N total": same role/scope visibility, without
+    // the search / status / column filters. Only queried when one is set.
+    let unfilteredCount = totalCount;
+    if (hasListFilters(req.query, REQUEST_FILTER_COLUMNS, ['search', 'status'])) {
+      const allRequest = pool.request();
+      bindCommonParams(allRequest, { userId, employeeId, search: '', status: '' });
+      const allResult = await allRequest.query(`
+        ${TRAVEL_REQUEST_CTE}
+        SELECT COUNT(*) AS totalCount
+        FROM tr_ext tr
+        LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
+        LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
+        WHERE ${whereClause}
+      `);
+      unfilteredCount = allResult.recordset[0].totalCount;
+    }
 
     const listRequestSql = pool.request();
     bindCommonParams(listRequestSql, { userId, employeeId, search: req.query.search, status: req.query.status });
@@ -295,7 +325,7 @@ const listRequests = async (req, res) => {
     await maskRowsForHr(pool, rows, req.user);
 
     return res.status(200).json(
-      buildPaginatedResponse({ page, pageSize, totalCount: countResult.recordset[0].totalCount, rows })
+      buildPaginatedResponse({ page, pageSize, totalCount, unfilteredCount, rows })
     );
   } catch (error) {
     console.error('Failed to list travel requests:', error);
@@ -305,6 +335,72 @@ const listRequests = async (req, res) => {
     return res.status(200).json(
       buildPaginatedResponse({ page: 1, pageSize: 20, totalCount: 0, rows: [] })
     );
+  }
+};
+
+/**
+ * GET /api/requests/summary
+ * Counts for the dashboard cards of whoever is logged in, using the same
+ * visibility rules as the request lists (buildWhereClause):
+ *   mine        - my own requests (as requester or traveler), by status
+ *   pendingForMe - waiting on my action (approver / Admin / HR step)
+ *   visible     - everything I can see on the Requests page, by status
+ *                 (Main Admin: whole org; HR: their mapped requests ...)
+ *   byMode      - visible requests by travel mode (report)
+ *   thisMonth   - visible requests created this calendar month
+ *   deviations  - visible requests flagged as policy deviation, still open
+ * Main Admin also gets active employee / vendor counts.
+ */
+const getDashboardSummary = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const { role, userId, employeeId } = req.user;
+    const run = async (scope, select, groupBy = '') => {
+      const r = pool.request();
+      bindCommonParams(r, { userId, employeeId, search: '', status: '' });
+      const out = await r.query(`
+        ${TRAVEL_REQUEST_CTE}
+        SELECT ${select}
+        FROM tr_ext tr
+        LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
+        LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
+        WHERE ${buildWhereClause({ role, scope })} AND ${SEARCH_CLAUSE} AND ${STATUS_CLAUSE}
+        ${groupBy}
+      `);
+      return out.recordset;
+    };
+    const toMap = (rows, key) => Object.fromEntries(rows.map((r) => [r[key] || 'Other', r.c]));
+
+    const [mine, pending, visible, byMode, extra] = await Promise.all([
+      run('mine', 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
+      run('pending', 'COUNT(*) AS c'),
+      run(undefined, 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
+      run(undefined, "tr.derived_service_type AS mode, COUNT(*) AS c", "AND tr.status <> 'Draft' GROUP BY tr.derived_service_type"),
+      run(undefined, `SUM(CASE WHEN tr.created_at >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1) AND tr.status <> 'Draft' THEN 1 ELSE 0 END) AS this_month,
+        SUM(CASE WHEN tr.policy_deviation = 1 AND tr.status NOT IN ('Draft', 'Rejected', 'Closed', 'Settled') THEN 1 ELSE 0 END) AS deviations`)
+    ]);
+
+    let admin = null;
+    if (role === 'MainAdmin') {
+      const a = await pool.request().query(`
+        SELECT (SELECT COUNT(*) FROM tbl_employees WHERE is_active = 1) AS employees,
+               (SELECT COUNT(*) FROM tbl_vendors WHERE is_active = 1) AS vendors
+      `);
+      admin = a.recordset[0];
+    }
+
+    return res.status(200).json({
+      mine: toMap(mine, 'status'),
+      pendingForMe: pending[0]?.c || 0,
+      visible: toMap(visible, 'status'),
+      byMode: toMap(byMode, 'mode'),
+      thisMonth: extra[0]?.this_month || 0,
+      deviations: extra[0]?.deviations || 0,
+      admin
+    });
+  } catch (error) {
+    console.error('Failed to load dashboard summary:', error);
+    return res.status(500).json({ message: 'Server error while loading the dashboard.' });
   }
 };
 
@@ -374,7 +470,8 @@ const getRequestById = async (req, res) => {
         tr.*,
         req.employee_name AS requester_name, req.official_email AS requester_email,
         tgt.employee_name AS target_employee_name,
-        appr.employee_name AS approver_name, appr.role AS approver_role
+        appr.employee_name AS approver_name, appr.role AS approver_role,
+        ${STATUS_DISPLAY_SQL}
       FROM tbl_travel_requests tr
       LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
       LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
@@ -475,8 +572,13 @@ const getRequestById = async (req, res) => {
       hrScope = { services: null, journeyService };
     }
 
+    const formDraftFlag = await pool.request().input('id', sql.Int, id)
+      .query('SELECT CASE WHEN draft_form IS NULL THEN 0 ELSE 1 END AS f FROM tbl_travel_requests WHERE request_id = @id');
+    const isFormDraft = Boolean(formDraftFlag.recordset[0]?.f) && travelRequest.status === 'Draft';
+
     return res.status(200).json({
       request: travelRequest,
+      isFormDraft,
       members,
       legs,
       hotels,
@@ -484,9 +586,10 @@ const getRequestById = async (req, res) => {
       hrScope,
       approvalLog: approvalLogResult.recordset,
       budgetCheck,
-      canEdit: isEditableStatus(travelRequest.status) && travelRequest.requester_code === req.user.employeeId,
+      canEdit: !isFormDraft && isEditableStatus(travelRequest.status) && travelRequest.requester_code === req.user.employeeId,
+      canContinueDraft: isFormDraft && travelRequest.requester_code === req.user.employeeId,
       canDelete: isEditableStatus(travelRequest.status) && travelRequest.requester_code === req.user.employeeId,
-      canSubmit: travelRequest.status === 'Draft' && travelRequest.requester_code === req.user.employeeId
+      canSubmit: !isFormDraft && travelRequest.status === 'Draft' && travelRequest.requester_code === req.user.employeeId
     });
   } catch (error) {
     console.error('Failed to load travel request:', error);
@@ -1154,6 +1257,13 @@ const createTravelRequest = async (req, res) => {
 
   try {
     const pool = await connectDB();
+    // Continuing a draft saved from Book Travel: the same request (same
+    // ID) is filled in and submitted / re-saved instead of a new one.
+    const draftId = Number(payload.draft_id) || null;
+    if (draftId) {
+      const owned = await loadOwnedFormDraft(pool, draftId, requester_code);
+      if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    }
     // Resolve target_employee_code (On Behalf Of) and the approver
     // (the acted-upon employee's Reporting Manager, falling back to Business Head).
     let target_employee_code = null;
@@ -1307,31 +1417,57 @@ const createTravelRequest = async (req, res) => {
         payload.request_type === 'Flight-International' ? (payload.special_requirement_amount || null) : null);
       insertRequest.input('status', sql.NVarChar, initialStatus);
 
-      const insertResult = await insertRequest.query(`
-        INSERT INTO tbl_travel_requests (
-          booking_for, requester_code, target_employee_code, visitor_name, visitor_mobile,
-          trip_mode, flight_scope, trip_type, from_city, to_city, departure_datetime, arrival_datetime,
-          profit_center, seat_preference, meal_preference, class_preference,
-          frequent_flyer_number, train_age, booking_name_aadhaar, budget_amount,
-          visa_required, advance_required, passport_required, hotel_required, gift_required,
-          business_justification, remarks, approver_user_id, group_approver_user_id, selected_business_head_id, policy_deviation,
-          special_requirement, special_requirement_amount, status,
-          trip_start_date, trip_end_date, car_required
-        )
-        OUTPUT INSERTED.request_id
-        VALUES (
-          @booking_for, @requester_code, @target_employee_code, @visitor_name, @visitor_mobile,
-          @trip_mode, @flight_scope, @trip_type, @from_city, @to_city, @departure_datetime, @arrival_datetime,
-          @profit_center, @seat_preference, @meal_preference, @class_preference,
-          @frequent_flyer_number, @train_age, @booking_name_aadhaar, @budget_amount,
-          @visa_required, @advance_required, @passport_required, @hotel_required, @gift_required,
-          @business_justification, @remarks, @approver_user_id, @group_approver_user_id, @selected_business_head_id, @policy_deviation,
-          @special_requirement, @special_requirement_amount, @status,
-          @trip_start_date, @trip_end_date, @car_required
-        )
-      `);
-
-      const requestId = insertResult.recordset[0].request_id;
+      let requestId;
+      if (draftId) {
+        // The draft's old rows (if any) are replaced by what was submitted.
+        insertRequest.input('draftId', sql.Int, draftId);
+        await insertRequest.query(`
+          DELETE FROM tbl_travel_request_journey WHERE request_id = @draftId;
+          DELETE FROM tbl_travel_request_hotel WHERE request_id = @draftId;
+          DELETE FROM tbl_travel_request_cars WHERE request_id = @draftId;
+          DELETE FROM tbl_travel_request_members WHERE request_id = @draftId;
+          UPDATE tbl_travel_requests SET
+            booking_for = @booking_for, target_employee_code = @target_employee_code, visitor_name = @visitor_name, visitor_mobile = @visitor_mobile,
+            trip_mode = @trip_mode, flight_scope = @flight_scope, trip_type = @trip_type, from_city = @from_city, to_city = @to_city,
+            departure_datetime = @departure_datetime, arrival_datetime = @arrival_datetime,
+            profit_center = @profit_center, seat_preference = @seat_preference, meal_preference = @meal_preference, class_preference = @class_preference,
+            frequent_flyer_number = @frequent_flyer_number, train_age = @train_age, booking_name_aadhaar = @booking_name_aadhaar, budget_amount = @budget_amount,
+            visa_required = @visa_required, advance_required = @advance_required, passport_required = @passport_required,
+            hotel_required = @hotel_required, gift_required = @gift_required,
+            business_justification = @business_justification, remarks = @remarks, approver_user_id = @approver_user_id,
+            group_approver_user_id = @group_approver_user_id, selected_business_head_id = @selected_business_head_id, policy_deviation = @policy_deviation,
+            special_requirement = @special_requirement, special_requirement_amount = @special_requirement_amount, status = @status,
+            trip_start_date = @trip_start_date, trip_end_date = @trip_end_date, car_required = @car_required,
+            draft_form = NULL
+          WHERE request_id = @draftId AND status = 'Draft'
+        `);
+        requestId = draftId;
+      } else {
+        const insertResult = await insertRequest.query(`
+          INSERT INTO tbl_travel_requests (
+            booking_for, requester_code, target_employee_code, visitor_name, visitor_mobile,
+            trip_mode, flight_scope, trip_type, from_city, to_city, departure_datetime, arrival_datetime,
+            profit_center, seat_preference, meal_preference, class_preference,
+            frequent_flyer_number, train_age, booking_name_aadhaar, budget_amount,
+            visa_required, advance_required, passport_required, hotel_required, gift_required,
+            business_justification, remarks, approver_user_id, group_approver_user_id, selected_business_head_id, policy_deviation,
+            special_requirement, special_requirement_amount, status,
+            trip_start_date, trip_end_date, car_required
+          )
+          OUTPUT INSERTED.request_id
+          VALUES (
+            @booking_for, @requester_code, @target_employee_code, @visitor_name, @visitor_mobile,
+            @trip_mode, @flight_scope, @trip_type, @from_city, @to_city, @departure_datetime, @arrival_datetime,
+            @profit_center, @seat_preference, @meal_preference, @class_preference,
+            @frequent_flyer_number, @train_age, @booking_name_aadhaar, @budget_amount,
+            @visa_required, @advance_required, @passport_required, @hotel_required, @gift_required,
+            @business_justification, @remarks, @approver_user_id, @group_approver_user_id, @selected_business_head_id, @policy_deviation,
+            @special_requirement, @special_requirement_amount, @status,
+            @trip_start_date, @trip_end_date, @car_required
+          )
+        `);
+        requestId = insertResult.recordset[0].request_id;
+      }
 
       // Journey legs.
       for (let i = 0; i < payload.legs.length; i += 1) {
@@ -1460,7 +1596,7 @@ const createTravelRequest = async (req, res) => {
       await writeAuditLog({
         requestId,
         userId: req.user.userId,
-        action: policyDeviation ? 'CreatedWithPolicyDeviation' : 'Created',
+        action: draftId && isDraft ? 'DraftSaved' : policyDeviation ? 'CreatedWithPolicyDeviation' : 'Created',
         newValue: `status=${initialStatus}`
       });
 
@@ -1506,6 +1642,172 @@ async function startWorkflowSafely(pool, requestId) {
   }
 }
 
+/** A Draft of this employee (any Draft: form-draft or older full draft). */
+async function loadOwnedFormDraft(pool, id, employeeId) {
+  const r = await pool.request().input('id', sql.Int, id)
+    .query('SELECT request_id, requester_code, status, draft_form FROM tbl_travel_requests WHERE request_id = @id');
+  const row = r.recordset[0];
+  if (!row) return { error: { status: 404, message: 'Draft not found — it may have been deleted.' } };
+  if (row.requester_code !== employeeId) return { error: { status: 403, message: 'Only the creator of this draft may change it.' } };
+  if (row.status !== 'Draft') return { error: { status: 409, message: `This request is no longer a draft (status: "${row.status}").` } };
+  return { row };
+}
+
+const MAX_DRAFT_FORM_CHARS = 500000;
+const cutText = (v, max) => {
+  const t = v === undefined || v === null ? '' : String(v).trim();
+  return t ? t.slice(0, max) : null;
+};
+const validDateOrNull = (v) => {
+  if (!v) return null;
+  // Passed on as text, exactly like a submitted journey (bindLeg).
+  return Number.isNaN(new Date(v).getTime()) ? null : String(v);
+};
+
+/**
+ * PUT /api/requests/draft-form   (JSON)
+ * Body: { draftId?, step, form }  — `form` is the Book Travel form state.
+ * Saves a Draft at ANY step, even with details missing: the whole form
+ * goes into draft_form (restored as-is when the draft is opened again);
+ * the header columns get whatever is already filled in, so the draft
+ * shows sensibly in My Requests. Nothing is validated and nobody is
+ * notified — everything is checked when the draft is submitted.
+ * Also used by the page's auto-save when the user leaves / refreshes.
+ */
+const saveFormDraft = async (req, res) => {
+  const requesterCode = req.user?.employeeId;
+  if (!requesterCode) return res.status(401).json({ message: 'Authenticated user has no linked employee record.' });
+  const { draftId, step, form } = req.body || {};
+  if (!form || typeof form !== 'object') return res.status(400).json({ message: 'Nothing to save.' });
+  const json = JSON.stringify({ step: Number(step) || 1, form, savedAt: new Date().toISOString() });
+  if (json.length > MAX_DRAFT_FORM_CHARS) return res.status(400).json({ message: 'This draft is too large to save.' });
+
+  try {
+    const pool = await connectDB();
+    if (draftId) {
+      const owned = await loadOwnedFormDraft(pool, Number(draftId), requesterCode);
+      if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    }
+
+    const bookingFor = ['Self', 'On Behalf Of', 'Visitor', 'Group'].includes(form.booking_for) ? form.booking_for : 'Self';
+    const type = REQUEST_TYPE_MAP[form.request_type] ? form.request_type : 'Car';
+    const { trip_mode, flight_scope } = REQUEST_TYPE_MAP[type];
+    const legs = Array.isArray(form.legs) ? form.legs : [];
+    const first = legs[0] || {};
+    const tripType = type === 'Car'
+      ? (legs.length > 1 ? 'Multi-city' : 'One-way')
+      : (['One-way', 'Round-trip', 'Multi-city'].includes(form.trip_type) ? form.trip_type : 'One-way');
+    let targetCode = null;
+    if (bookingFor === 'On Behalf Of' && form.target_employee_id) {
+      const t = await getEmployeeProfileById(pool, form.target_employee_id);
+      targetCode = t?.employee_code || null;
+    }
+    let dates = {};
+    try {
+      dates = deriveTripDates({
+        ...form,
+        legs,
+        hotels: form.hotel_required && Array.isArray(form.hotels) ? form.hotels : [],
+        cars: form.car_required && Array.isArray(form.cars) ? form.cars : []
+      }) || {};
+    } catch (e) { dates = {}; }
+
+    // One transaction + an app lock per (employee, client_key): two saves
+    // arriving at the same moment (e.g. both sent while the page reloads)
+    // queue up, so the second one finds the draft the first one made.
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    let id = Number(draftId) || null;
+    try {
+    const r = new sql.Request(tx)
+      .input('id', sql.Int, Number(draftId) || null)
+      .input('booking_for', sql.NVarChar, bookingFor)
+      .input('requester_code', sql.NVarChar, requesterCode)
+      .input('target_employee_code', sql.NVarChar, targetCode)
+      .input('visitor_name', sql.NVarChar, bookingFor === 'Visitor' ? cutText(form.visitor_name, 150) : null)
+      .input('visitor_mobile', sql.NVarChar, bookingFor === 'Visitor' ? cutText(form.visitor_mobile, 20) : null)
+      .input('trip_mode', sql.NVarChar, trip_mode)
+      .input('flight_scope', sql.NVarChar, flight_scope)
+      .input('trip_type', sql.NVarChar, tripType)
+      .input('from_city', sql.VarChar, cutText(first.from_city, 100))
+      .input('to_city', sql.VarChar, cutText(first.to_city, 100))
+      .input('departure_datetime', sql.DateTime, validDateOrNull(first.departure_datetime))
+      .input('arrival_datetime', sql.DateTime, validDateOrNull(first.arrival_datetime))
+      .input('trip_start_date', sql.Date, toDateOnly(dates.trip_start_date))
+      .input('trip_end_date', sql.Date, toDateOnly(dates.trip_end_date))
+      .input('profit_center', sql.VarChar, cutText(form.profit_center, 100))
+      .input('hotel_required', sql.Bit, form.hotel_required ? 1 : 0)
+      .input('car_required', sql.Bit, form.car_required && type !== 'Car' ? 1 : 0)
+      .input('remarks', sql.NVarChar, cutText(form.remarks, 500))
+      .input('business_justification', sql.NVarChar(sql.MAX), cutText(form.business_justification, 4000))
+      .input('draft_form', sql.NVarChar(sql.MAX), json);
+
+    // A save sent while the page was closing never got its ID back; the
+    // form's client_key finds that draft again instead of making a copy.
+    const clientKey = /^[A-Za-z0-9-]{8,64}$/.test(String(form.client_key || '')) ? form.client_key : null;
+    if (!id && clientKey) {
+      await new sql.Request(tx).input('res', sql.NVarChar, `td-draft:${requesterCode}:${clientKey}`)
+        .query("EXEC sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000");
+      const again = await new sql.Request(tx).input('code', sql.NVarChar, requesterCode)
+        .input('key', sql.NVarChar, `%"client_key":"${clientKey}"%`)
+        .query("SELECT TOP 1 request_id FROM tbl_travel_requests WHERE requester_code = @code AND status = 'Draft' AND draft_form LIKE @key ORDER BY request_id DESC");
+      id = again.recordset[0]?.request_id || null;
+    }
+    if (id) {
+      await r.input('existingId', sql.Int, id).query(`
+        UPDATE tbl_travel_requests SET booking_for = @booking_for, target_employee_code = @target_employee_code,
+          visitor_name = @visitor_name, visitor_mobile = @visitor_mobile, trip_mode = @trip_mode, flight_scope = @flight_scope,
+          trip_type = @trip_type, from_city = @from_city, to_city = @to_city, departure_datetime = @departure_datetime,
+          arrival_datetime = @arrival_datetime, trip_start_date = @trip_start_date, trip_end_date = @trip_end_date,
+          profit_center = @profit_center, hotel_required = @hotel_required, car_required = @car_required,
+          remarks = @remarks, business_justification = @business_justification, draft_form = @draft_form
+        WHERE request_id = @existingId AND status = 'Draft' AND requester_code = @requester_code
+      `);
+    } else {
+      const ins = await r.query(`
+        INSERT INTO tbl_travel_requests (booking_for, requester_code, target_employee_code, visitor_name, visitor_mobile,
+          trip_mode, flight_scope, trip_type, from_city, to_city, departure_datetime, arrival_datetime, trip_start_date, trip_end_date,
+          profit_center, hotel_required, car_required, remarks, business_justification, status, draft_form)
+        OUTPUT INSERTED.request_id
+        VALUES (@booking_for, @requester_code, @target_employee_code, @visitor_name, @visitor_mobile,
+          @trip_mode, @flight_scope, @trip_type, @from_city, @to_city, @departure_datetime, @arrival_datetime, @trip_start_date, @trip_end_date,
+          @profit_center, @hotel_required, @car_required, @remarks, @business_justification, 'Draft', @draft_form)
+      `);
+      id = ins.recordset[0].request_id;
+      await writeAuditLog({ requestId: id, userId: req.user.userId, action: 'Created', newValue: 'status=Draft (saved from Book Travel)' }, tx);
+    }
+    await tx.commit();
+    } catch (txError) {
+      await tx.rollback().catch(() => {});
+      throw txError;
+    }
+    return res.status(200).json({ message: `Saved as draft #${id}.`, requestId: id, savedAt: new Date().toISOString() });
+  } catch (error) {
+    console.error('Failed to save draft:', error);
+    return res.status(500).json({ message: 'Server error while saving the draft.' });
+  }
+};
+
+/**
+ * GET /api/requests/:id/draft-form
+ * The Book Travel form saved with a draft, to continue where it was left.
+ */
+const getFormDraft = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const owned = await loadOwnedFormDraft(pool, Number(req.params.id), req.user.employeeId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    if (!owned.row.draft_form) {
+      return res.status(404).json({ message: 'This draft was not saved from Book Travel — open it with Edit instead.' });
+    }
+    const saved = JSON.parse(owned.row.draft_form);
+    return res.status(200).json({ requestId: owned.row.request_id, step: saved.step || 1, form: saved.form || {}, savedAt: saved.savedAt || null });
+  } catch (error) {
+    console.error('Failed to load draft:', error);
+    return res.status(500).json({ message: 'Server error while loading the draft.' });
+  }
+};
+
 async function loadOwnedEditableRequest(pool, id, employeeId) {
   const request = pool.request();
   request.input('id', sql.Int, id);
@@ -1539,6 +1841,10 @@ const updateTravelRequest = async (req, res) => {
     const pool = await connectDB();
     const { error, travelRequest } = await loadOwnedEditableRequest(pool, id, req.user.employeeId);
     if (error) return res.status(error.status).json({ message: error.message });
+    const formDraft = await pool.request().input('id', sql.Int, id).query('SELECT draft_form FROM tbl_travel_requests WHERE request_id = @id');
+    if (formDraft.recordset[0]?.draft_form) {
+      return res.status(409).json({ message: 'Open this draft with "Continue Booking" to change it.' });
+    }
 
     const validationError = validateRequestBody(req.body || {}, req.user.role);
     if (validationError) {
@@ -1620,21 +1926,49 @@ const deleteTravelRequest = async (req, res) => {
     const { error, travelRequest } = await loadOwnedEditableRequest(pool, id, req.user.employeeId);
     if (error) return res.status(error.status).json({ message: error.message });
 
-    await writeAuditLog({
-      requestId: Number(id),
-      userId: req.user.userId,
-      action: 'Deleted',
-      oldValue: `status=${travelRequest.status}`
-    });
-
-    const request = pool.request();
-    request.input('id', sql.Int, id);
-    // Child rows without ON DELETE CASCADE go first.
-    await request.query(`
-      DELETE FROM tbl_travel_request_journey WHERE request_id = @id;
-      DELETE FROM tbl_travel_request_hotel WHERE request_id = @id;
-      DELETE FROM tbl_travel_requests WHERE request_id = @id;
+    // Bookings already made (possible on a request sent back for more info)
+    // are not thrown away silently.
+    const booked = await pool.request().input('id', sql.Int, id).query(`
+      SELECT (SELECT COUNT(*) FROM tbl_tickets WHERE request_id = @id) AS tickets,
+             (SELECT COUNT(*) FROM tbl_quotations WHERE request_id = @id) AS quotations,
+             (SELECT COUNT(*) FROM tbl_expense_claims WHERE request_id = @id) AS claims
     `);
+    const b = booked.recordset[0];
+    if (b.tickets || b.quotations || b.claims) {
+      return res.status(409).json({
+        message: 'This request already has a ticket, quotation or expense claim, so it cannot be deleted. Ask Admin / HR to reject it instead.'
+      });
+    }
+
+    // Every child row first (most have no ON DELETE CASCADE), all or nothing.
+    // The audit history is kept, unlinked from the deleted request.
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    try {
+      await new sql.Request(tx).input('id', sql.Int, id).query(`
+        DELETE FROM tbl_hr_service_approvals WHERE request_id = @id;
+        DELETE FROM tbl_approval_log WHERE request_id = @id;
+        DELETE FROM tbl_attachments WHERE request_id = @id;
+        DELETE FROM tbl_visa_document_requests WHERE request_id = @id;
+        DELETE FROM tbl_notifications WHERE request_id = @id;
+        UPDATE tbl_audit_log SET request_id = NULL WHERE request_id = @id;
+        DELETE FROM tbl_travel_request_journey WHERE request_id = @id;
+        DELETE FROM tbl_travel_request_hotel WHERE request_id = @id;
+        DELETE FROM tbl_travel_request_cars WHERE request_id = @id;
+        DELETE FROM tbl_travel_request_members WHERE request_id = @id;
+        DELETE FROM tbl_travel_requests WHERE request_id = @id;
+      `);
+      await writeAuditLog({
+        requestId: null,
+        userId: req.user.userId,
+        action: 'Deleted',
+        oldValue: `request #${id} status=${travelRequest.status}`
+      }, tx);
+      await tx.commit();
+    } catch (txError) {
+      await tx.rollback();
+      throw txError;
+    }
 
     return res.status(200).json({ message: 'Travel request deleted.' });
   } catch (error) {
@@ -1654,7 +1988,7 @@ const submitTravelRequest = async (req, res) => {
     const pool = await connectDB();
     const lookup = pool.request();
     lookup.input('id', sql.Int, id);
-    const result = await lookup.query('SELECT request_id, requester_code, target_employee_code, status, trip_mode, flight_scope, policy_deviation, approver_user_id FROM tbl_travel_requests WHERE request_id = @id');
+    const result = await lookup.query('SELECT request_id, requester_code, target_employee_code, status, trip_mode, flight_scope, policy_deviation, approver_user_id, CASE WHEN draft_form IS NULL THEN 0 ELSE 1 END AS is_form_draft FROM tbl_travel_requests WHERE request_id = @id');
 
     if (result.recordset.length === 0) {
       return res.status(404).json({ message: 'Travel request not found.' });
@@ -1668,6 +2002,9 @@ const submitTravelRequest = async (req, res) => {
 
     if (travelRequest.status !== 'Draft') {
       return res.status(409).json({ message: `Only Draft requests can be submitted (current status: "${travelRequest.status}").` });
+    }
+    if (travelRequest.is_form_draft) {
+      return res.status(409).json({ message: 'Open this draft with "Continue Booking" to complete the details and submit it.' });
     }
 
     const update = pool.request();
@@ -1712,5 +2049,8 @@ module.exports = {
   createTravelRequest,
   updateTravelRequest,
   deleteTravelRequest,
+  saveFormDraft,
+  getFormDraft,
+  getDashboardSummary,
   submitTravelRequest
 };

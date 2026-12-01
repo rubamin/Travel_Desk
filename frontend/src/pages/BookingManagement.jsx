@@ -5,6 +5,7 @@ import api from '../services/api';
 import { isQuotationMandatory } from '../utils/vendorTypes';
 import { modeText, routeText } from '../utils/requestRoute';
 import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
+import TableFooter from '../components/common/TableFooter';
 
 const TRIP_MODE_LABEL = {
   Car: 'Car',
@@ -68,6 +69,7 @@ const BookingManagement = () => {
           <table className="table table-hover mb-0">
             <thead className="table-light">
               <tr>
+                <th>Sr. No</th>
                 <th>Request ID</th>
                 <th>Employee</th>
                 <th>Route</th>
@@ -77,19 +79,19 @@ const BookingManagement = () => {
                 <th>Status</th>
                 <th></th>
               </tr>
-              <FilterRow columns={[{ key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'status' }, null]} {...cf.rowProps} />
+              <FilterRow columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'status' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="8" className="text-center py-4">Loading assigned requests...</td>
+                  <td colSpan="9" className="text-center py-4">Loading assigned requests...</td>
                 </tr>
               ) : shownRequests.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="text-center py-4">{cf.active ? 'No request matches the filters.' : 'No assigned requests found.'}</td>
+                  <td colSpan="9" className="text-center py-4">{cf.active ? 'No request matches the filters.' : 'No assigned requests found.'}</td>
                 </tr>
               ) : (
-                shownRequests.map((request) => {
+                shownRequests.map((request, index) => {
                   const mandatory = isQuotationMandatory(request.trip_mode, request.flight_scope);
                   // A hotel / car-only HR gets the row without the journey (hr_services instead).
                   const modeDisplay = modeText(request, TRIP_MODE_LABEL);
@@ -97,6 +99,7 @@ const BookingManagement = () => {
 
                   return (
                     <tr key={request.request_id}>
+                      <td className="text-muted">{index + 1}</td>
                       <td>{request.request_id}</td>
                       <td>{request.requester_name || request.requester_code}</td>
                       <td>{routeText(request)}</td>
@@ -130,6 +133,7 @@ const BookingManagement = () => {
             </tbody>
           </table>
         </div>
+        <TableFooter className="px-3 pb-3" total={shownRequests.length} unfilteredTotal={requests.length} filtered={cf.active} loading={loading} />
       </div>
     </div>
   );

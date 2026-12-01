@@ -15,3 +15,8 @@ database/uat/
 database/UAT_*.xlsx
 backend/uat/
 frontend/src/uat/
+
+# Software Tour + User Manual kit — local only (never committed / deployed)
+frontend/src/tour/
+database/tour/
+.claude/

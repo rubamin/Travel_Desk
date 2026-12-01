@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 
 const emptyForm = {
@@ -30,6 +30,9 @@ const HotelBudgetPolicy = () => {
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [message, setMessage] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -40,6 +43,8 @@ const HotelBudgetPolicy = () => {
       const response = await api.get('/admin/hotel-budget-policy', { params: { page, pageSize: 20, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load hotel budget policies.');
     }
@@ -178,6 +183,7 @@ const HotelBudgetPolicy = () => {
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th>Sr. No</th>
                   <th>Policy Grade</th>
                   <th>City Class</th>
                   <th>With Overnight Stay</th>
@@ -187,11 +193,12 @@ const HotelBudgetPolicy = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[{ key: 'grade' }, { key: 'city_class', options: ['A', 'B'] }, { key: 'with_overnight' }, { key: 'without_overnight' }, { key: 'journey_allowance' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'grade' }, { key: 'city_class', options: ['A', 'B'] }, { key: 'with_overnight' }, { key: 'without_overnight' }, { key: 'journey_allowance' }, { key: 'remarks' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row, index) => (
                   <tr key={row.policy_id} className={row.is_active ? '' : 'text-muted'}>
+                    <td className="text-muted">{(page - 1) * 20 + index + 1}</td>
                     <td>{row.grade_or_designation}</td>
                     <td>{row.city_tier}</td>
                     {row.at_actuals ? (
@@ -218,13 +225,21 @@ const HotelBudgetPolicy = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && (
-                  <tr><td colSpan={8} className="text-center text-muted py-4">No policies found.</td></tr>
+                  <tr><td colSpan={9} className="text-center text-muted py-4">No policies found.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active}
+            page={page}
+            pageSize={20}
+            totalPages={totalPages}
+            onPageChange={setPage}
+          />
         </div>
       </div>
     </div>

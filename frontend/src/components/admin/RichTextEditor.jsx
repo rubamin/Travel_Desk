@@ -148,6 +148,16 @@ const RichTextEditor = forwardRef(({ value, onChange, minHeight = 220 }, ref) =>
           contentEditable
           suppressContentEditableWarning
           onInput={emit}
+          // Paste as plain text: copied text otherwise brings its own font
+          // and size into the e-mail.
+          onPaste={(e) => {
+            const text = e.clipboardData?.getData('text/plain');
+            if (text === undefined) return;
+            e.preventDefault();
+            document.execCommand('insertText', false, text);
+            rememberSelection();
+            emit();
+          }}
           onBlur={() => { rememberSelection(); emit(); }}
           onKeyUp={rememberSelection}
           onMouseUp={rememberSelection}

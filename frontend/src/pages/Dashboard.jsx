@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plane } from 'lucide-react';
+import { Plane, Search } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import RequestTable from '../components/requests/RequestTable';
 import RoleDashboardWidgets from '../components/dashboard/RoleDashboardWidgets';
+import { BarReport, CardRow, ICONS, STATUS_GROUPS, StatCard, statusRows, sumOf, totalOf } from '../components/dashboard/DashboardCards';
+import { REQUEST_STATUSES } from '../utils/requestStatus';
+import { formatDate } from '../utils/dateFormat';
 
 const ADMIN_CARDS = [
   { title: 'Employee Master', path: '/admin/employees', description: 'Manage the employee directory.', roles: ['MainAdmin'] },
@@ -17,14 +20,27 @@ const ADMIN_CARDS = [
   { title: 'Hotel Budget Policy', path: '/admin/hotel-budget-policy', description: 'Set max hotel spend by grade and city tier.', roles: ['MainAdmin'] }
 ];
 
+const ROLE_LABELS = { MainAdmin: 'Main Admin', HRAdmin: 'Admin / HR', BusinessHead: 'Business Head', Manager: 'Manager', Finance: 'Finance', Employee: 'Employee' };
+// Roles that approve or book other people's requests.
+const ACTION_ROLES = ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'];
+// Roles whose Requests page shows more than their own trips.
+const ORG_ROLES = { MainAdmin: 'All Requests (Organisation)', HRAdmin: 'Requests Mapped to Me', BusinessHead: 'Requests I Can See' };
+const MODE_LABELS = { Car: 'Car', Train: 'Train', 'Flight-Domestic': 'Flight (Domestic)', 'Flight-International': 'Flight (International)' };
+
+const TABS = [
+  ['pending', 'Waiting on Me', 'Nothing is waiting on you right now.'],
+  ['mine', 'My Requests', "You haven't created any travel requests yet."],
+  ['completed', 'Completed', 'No completed requests yet.']
+];
+
 const Dashboard = () => {
   const { user, role } = useAuth();
   const navigate = useNavigate();
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [myRequests, setMyRequests] = useState([]);
-  const [pendingRequests, setPendingRequests] = useState([]);
-  const [completedRequests, setCompletedRequests] = useState([]);
+  const [tables, setTables] = useState({ mine: [], pending: [], completed: [] });
+  const [tab, setTab] = useState('mine');
+  const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -32,14 +48,16 @@ const Dashboard = () => {
     setLoading(true);
     setError('');
     try {
-      const [mineRes, pendingRes, completedRes] = await Promise.all([
+      const [mineRes, pendingRes, completedRes, summaryRes] = await Promise.all([
         api.get('/requests', { params: { scope: 'mine', pageSize: 5 } }),
         api.get('/requests', { params: { scope: 'pending', pageSize: 5 } }),
-        api.get('/requests', { params: { scope: 'completed', pageSize: 5 } })
+        api.get('/requests', { params: { scope: 'completed', pageSize: 5 } }),
+        api.get('/requests/summary').catch(() => ({ data: null }))
       ]);
-      setMyRequests(mineRes.data.rows);
-      setPendingRequests(pendingRes.data.rows);
-      setCompletedRequests(completedRes.data.rows);
+      setTables({ mine: mineRes.data.rows, pending: pendingRes.data.rows, completed: completedRes.data.rows });
+      setSummary(summaryRes.data);
+      // Open on what needs action first.
+      if (pendingRes.data.rows.length > 0) setTab('pending');
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to load your dashboard.');
     } finally {
@@ -55,79 +73,143 @@ const Dashboard = () => {
   };
 
   const visibleAdminCards = ADMIN_CARDS.filter((card) => card.roles.includes(role));
+  const mine = summary?.mine || {};
+  const visible = summary?.visible || {};
+  const pendingForMe = summary?.pendingForMe ?? null;
+  const v = (n) => (summary ? n : null);
+  const mineLink = (status) => `/requests?scope=mine${status ? `&status=${encodeURIComponent(status)}` : ''}`;
+  const allLink = (status) => `/requests?scope=all${status ? `&status=${encodeURIComponent(status)}` : ''}`;
+  const orgTitle = ORG_ROLES[role];
 
   return (
     <div className="p-4">
+      {/* Header */}
       <div className="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4">
         <div>
           <h2 className="fw-bold mb-1">Dashboard</h2>
           <p className="text-muted mb-0">
-            Welcome back, {user?.employeeName || user?.employeeId || 'there'} ({role}).
+            Welcome back, <span className="fw-semibold text-body">{user?.employeeName || user?.employeeId || 'there'}</span>
+            <span className="badge rounded-pill bg-light text-dark border ms-2">{ROLE_LABELS[role] || role}</span>
+            <span className="ms-2 small">{formatDate(new Date())}</span>
           </p>
         </div>
-        <Link to="/travel-request" className="btn btn-primary btn-lg d-flex align-items-center">
-          <Plane size={18} className="me-2" /> Book Travel
-        </Link>
+        <div className="d-flex flex-wrap gap-2 align-items-center">
+          <form className="d-flex" onSubmit={handleSearch}>
+            <div className="input-group">
+              <span className="input-group-text bg-white"><Search size={16} /></span>
+              <input
+                className="form-control"
+                style={{ minWidth: 260 }}
+                placeholder="Request No, name or city..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+          </form>
+          <Link to="/travel-request" className="btn btn-primary d-flex align-items-center">
+            <Plane size={18} className="me-2" /> Book Travel
+          </Link>
+        </div>
       </div>
-
-      <form className="d-flex mb-4" onSubmit={handleSearch}>
-        <input
-          className="form-control"
-          style={{ maxWidth: '420px' }}
-          placeholder="Search by Request No, Name, or From/To City..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
-        <button className="btn btn-outline-primary ms-2" type="submit">Search</button>
-      </form>
 
       {error && <div className="alert alert-danger">{error}</div>}
-      {loading && <div className="text-muted small mb-3">Loading dashboard...</div>}
+      {loading && !summary && <div className="text-muted small mb-3">Loading dashboard...</div>}
 
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-body">
-          <div className="d-flex justify-content-between align-items-center mb-2">
-            <h6 className="fw-semibold mb-0">My Requests</h6>
-            <Link to="/requests?scope=mine" className="small">View all</Link>
-          </div>
-          <RequestTable rows={myRequests} compact emptyMessage="You haven't created any travel requests yet." />
-        </div>
-      </div>
+      {/* Count cards: own trips — every role */}
+      <CardRow title="My Travel">
+        {(ACTION_ROLES.includes(role) || (pendingForMe || 0) > 0) && (
+          <StatCard icon={ICONS.Inbox} label="Waiting on Me" value={pendingForMe} hint="Needs your approval / action"
+            to="/requests?scope=pending" tone={(pendingForMe || 0) > 0 ? 'warning' : 'neutral'} highlight={(pendingForMe || 0) > 0} />
+        )}
+        <StatCard icon={ICONS.ClipboardList} label="My Requests" value={v(totalOf(mine))} hint="All my requests" to={mineLink()} />
+        <StatCard icon={ICONS.FilePen} label="Drafts" value={v(mine.Draft || 0)} hint="Saved, not submitted yet" to={mineLink('Draft')} tone="neutral" />
+        <StatCard icon={ICONS.Hourglass} label="In Approval" value={v(sumOf(mine, STATUS_GROUPS.inApproval))} hint="With Manager / Admin / HR" to={mineLink('Pending Manager')} tone="warning" />
+        <StatCard icon={ICONS.Ticket} label="Tickets Ready" value={v(sumOf(mine, [...STATUS_GROUPS.ticket, ...STATUS_GROUPS.booking]))} hint="Approved / booked" to={mineLink('Ticket Uploaded')} tone="info" />
+        <StatCard icon={ICONS.CheckCircle2} label="Completed" value={v(sumOf(mine, STATUS_GROUPS.completed))} hint="Trips completed" to="/requests?scope=completed" tone="success" />
+        <StatCard icon={ICONS.XCircle} label="Rejected / Sent Back" value={v(sumOf(mine, [...STATUS_GROUPS.rejected, ...STATUS_GROUPS.sentBack]))} hint="Rejected or needs more info" to={mineLink('Rejected')} tone="danger" />
+      </CardRow>
 
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-body">
-          <div className="d-flex justify-content-between align-items-center mb-2">
-            <h6 className="fw-semibold mb-0">Pending Requests <span className="text-muted small">— awaiting your action</span></h6>
-            <Link to="/requests?scope=pending" className="small">View all</Link>
-          </div>
-          <RequestTable rows={pendingRequests} compact emptyMessage="Nothing is waiting on you right now." />
-        </div>
-      </div>
+      {/* Count cards: what this role oversees */}
+      {orgTitle && (
+        <CardRow title={orgTitle}>
+          <StatCard icon={ICONS.ClipboardList} label="Total Requests" value={v(totalOf(visible, ['Draft']))} hint="Excluding drafts" to={allLink()} />
+          <StatCard icon={ICONS.CalendarDays} label="This Month" value={v(summary?.thisMonth)} hint="Raised this month" to={allLink()} tone="info" />
+          <StatCard icon={ICONS.Clock} label="Pending Manager" value={v(visible['Pending Manager'] || 0)} hint="Waiting for approvers" to={allLink('Pending Manager')} tone="warning" />
+          <StatCard icon={ICONS.Hourglass} label="Pending Admin / HR" value={v(visible['Pending HR'] || 0)} hint="Waiting for booking" to={allLink('Pending HR')} tone="warning" />
+          <StatCard icon={ICONS.Ticket} label="Ticket Uploaded" value={v(visible['Ticket Uploaded'] || 0)} hint="Booked, trip upcoming" to={allLink('Ticket Uploaded')} tone="info" />
+          <StatCard icon={ICONS.CheckCircle2} label="Completed" value={v(sumOf(visible, STATUS_GROUPS.completed))} hint="Trips completed" to={allLink('Closed')} tone="success" />
+          <StatCard icon={ICONS.XCircle} label="Rejected" value={v(visible.Rejected || 0)} to={allLink('Rejected')} tone="danger" />
+          <StatCard icon={ICONS.AlertTriangle} label="Policy Deviations" value={v(summary?.deviations)} hint="Open, outside policy" to={allLink()} tone="danger" />
+          {role === 'MainAdmin' && summary?.admin && (
+            <>
+              <StatCard icon={ICONS.Users} label="Active Employees" value={summary.admin.employees} to="/admin/employees" tone="neutral" />
+              <StatCard icon={ICONS.Building2} label="Active Vendors" value={summary.admin.vendors} to="/admin/vendors" tone="neutral" />
+            </>
+          )}
+        </CardRow>
+      )}
 
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-body">
-          <div className="d-flex justify-content-between align-items-center mb-2">
-            <h6 className="fw-semibold mb-0">Completed Requests</h6>
-            <Link to="/requests?scope=completed" className="small">View all</Link>
+      {/* Reports */}
+      {summary && (
+        <section className="mb-4">
+          <h6 className="fw-semibold text-uppercase text-muted small mb-2" style={{ letterSpacing: '0.04em' }}>Reports</h6>
+          <div className="row g-3">
+            <div className="col-lg-6">
+              <BarReport
+                title={orgTitle ? 'Requests by Status' : 'My Requests by Status'}
+                subtitle={orgTitle ? 'Every request you can see, by where it is now' : 'Where each of your requests is now'}
+                rows={statusRows(orgTitle ? visible : mine, REQUEST_STATUSES)}
+                emptyText="No requests yet."
+                linkOf={(r) => (orgTitle ? allLink(r.status) : mineLink(r.status))}
+              />
+            </div>
+            <div className="col-lg-6">
+              <BarReport
+                title="Requests by Travel Mode"
+                subtitle={orgTitle ? 'Submitted requests you can see' : 'Your submitted requests'}
+                rows={Object.entries(orgTitle ? summary.byMode : {}).length
+                  ? Object.entries(summary.byMode).map(([m, c]) => ({ label: MODE_LABELS[m] || m, value: c }))
+                  : []}
+                emptyText={orgTitle ? 'No submitted requests yet.' : 'Shown for Admin / HR, Business Head and Main Admin.'}
+              />
+            </div>
           </div>
-          <RequestTable rows={completedRequests} compact emptyMessage="No completed requests yet." />
-        </div>
-      </div>
+        </section>
+      )}
 
       <RoleDashboardWidgets role={role} />
 
+      {/* Recent requests */}
+      <div className="card border-0 shadow-sm mb-4">
+        <div className="card-header bg-white border-0 pt-3 d-flex flex-wrap align-items-center gap-2">
+          <ul className="nav nav-pills">
+            {TABS.map(([key, label]) => (
+              <li className="nav-item" key={key}>
+                <button type="button" className={`nav-link py-1 ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
+                  {label}
+                  {tables[key].length > 0 && <span className={`badge ms-1 ${tab === key ? 'bg-light text-dark' : 'bg-secondary'}`}>{key === 'pending' && pendingForMe !== null ? pendingForMe : tables[key].length}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Link to={`/requests?scope=${tab}`} className="small ms-auto">View all</Link>
+        </div>
+        <div className="card-body pt-2">
+          <RequestTable rows={tables[tab]} compact emptyMessage={TABS.find(([k]) => k === tab)[2]} />
+        </div>
+      </div>
+
       {visibleAdminCards.length > 0 && (
         <>
-          <h6 className="fw-semibold text-uppercase text-muted small mb-2">Master Data</h6>
-          <div className="row g-4">
+          <h6 className="fw-semibold text-uppercase text-muted small mb-2" style={{ letterSpacing: '0.04em' }}>Master Data</h6>
+          <div className="row g-3">
             {visibleAdminCards.map((card) => (
               <div className="col-md-6 col-xl-4" key={card.title}>
                 <Link to={card.path} className="text-decoration-none text-dark">
                   <div className="card shadow-sm h-100 border-0">
                     <div className="card-body">
-                      <h5 className="card-title fw-semibold">{card.title}</h5>
-                      <p className="card-text text-muted">{card.description}</p>
-                      <span className="btn btn-outline-primary btn-sm">Open</span>
+                      <h6 className="card-title fw-semibold">{card.title}</h6>
+                      <p className="card-text text-muted small mb-0">{card.description}</p>
                     </div>
                   </div>
                 </Link>

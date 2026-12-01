@@ -4,6 +4,7 @@ import api from '../../services/api';
 import { formatDate } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
+import TableFooter from '../common/TableFooter';
 
 /**
  * Vendor quotations HR tried to finalize above the traveler's policy
@@ -25,6 +26,13 @@ const QuotationDeviationPanel = () => {
 
   if (!loaded || rows.length === 0) return null;
 
+  const shownRows = filterRows(rows, cf.debounced, {
+    request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name, service: (r) => r.service,
+    vendor: (r) => `${r.vendor_name || ''} ${r.vendor_code || ''}`, amount: (r) => r.amount_gst_inclusive,
+    limit: (r) => r.policy_cap, step: (r) => r.deviation_level_label,
+    trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+  }, ['service']);
+
   return (
     <div className="card shadow-sm border-0 mb-4 border-start border-4 border-warning">
       <div className="card-body">
@@ -33,17 +41,13 @@ const QuotationDeviationPanel = () => {
         <div className="table-responsive">
           <table className="table table-sm align-middle mb-0">
             <thead>
-              <tr><th>Request</th><th>Traveler</th><th>For</th><th>Vendor</th><th>Total Amount (including GST + Services)</th><th>Limit</th><th>Step</th><th>Trip</th><th></th></tr>
-              <FilterRow columns={[{ key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'service', options: [...new Set(rows.map((r) => r.service))] }, { key: 'vendor' }, { key: 'amount' }, { key: 'limit' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
+              <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Vendor</th><th>Total Amount (including GST + Services)</th><th>Limit</th><th>Step</th><th>Trip</th><th></th></tr>
+              <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'service', options: [...new Set(rows.map((r) => r.service))] }, { key: 'vendor' }, { key: 'amount' }, { key: 'limit' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
-              {filterRows(rows, cf.debounced, {
-                request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name, service: (r) => r.service,
-                vendor: (r) => `${r.vendor_name || ''} ${r.vendor_code || ''}`, amount: (r) => r.amount_gst_inclusive,
-                limit: (r) => r.policy_cap, step: (r) => r.deviation_level_label,
-                trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
-              }, ['service']).map((r) => (
+              {shownRows.map((r, index) => (
                 <tr key={r.quote_id}>
+                  <td className="text-muted">{index + 1}</td>
                   <td>#{r.request_id}</td>
                   <td>{r.traveler_name || '—'}</td>
                   <td><span className="badge bg-light text-dark border">{r.service}</span></td>
@@ -60,6 +64,7 @@ const QuotationDeviationPanel = () => {
             </tbody>
           </table>
         </div>
+        <TableFooter className="mt-2" total={shownRows.length} unfilteredTotal={rows.length} filtered={cf.active} />
       </div>
     </div>
   );

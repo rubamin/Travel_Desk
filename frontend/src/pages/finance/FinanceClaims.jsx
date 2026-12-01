@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import { formatDate } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
 
@@ -13,6 +13,8 @@ const TABS = [
   { status: 'Rejected', label: 'Rejected' },
   { status: 'all', label: 'All' }
 ];
+
+const PAGE_SIZE = 20;
 
 const STATUS_BADGE = {
   'Pending Manager': 'bg-secondary',
@@ -33,6 +35,9 @@ const FinanceClaims = () => {
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState([]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: claims on this tab / search vs. every claim visible to me.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -40,9 +45,11 @@ const FinanceClaims = () => {
     setLoading(true);
     setError('');
     try {
-      const res = await api.get('/expense-claims/finance/queue', { params: { status, search: appliedSearch, page, pageSize: 20 } });
+      const res = await api.get('/expense-claims/finance/queue', { params: { status, search: appliedSearch, page, pageSize: PAGE_SIZE } });
       setRows(res.data.rows || []);
       setTotalPages(res.data.totalPages || 1);
+      setTotalCount(res.data.totalCount ?? 0);
+      setUnfilteredCount(res.data.unfilteredCount ?? res.data.totalCount ?? 0);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to load expense claims.');
       setRows([]);
@@ -83,6 +90,7 @@ const FinanceClaims = () => {
           <table className="table table-hover align-middle mb-0">
             <thead>
               <tr>
+                <th>Sr. No</th>
                 <th>Claim #</th>
                 <th>Request</th>
                 <th>Employee</th>
@@ -96,11 +104,12 @@ const FinanceClaims = () => {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={9} className="text-center text-muted py-4">Loading...</td></tr>
+                <tr><td colSpan={10} className="text-center text-muted py-4">Loading...</td></tr>
               ) : rows.length === 0 ? (
-                <tr><td colSpan={9} className="text-center text-muted py-4">No claims here.</td></tr>
-              ) : rows.map((r) => (
+                <tr><td colSpan={10} className="text-center text-muted py-4">No claims here.</td></tr>
+              ) : rows.map((r, index) => (
                 <tr key={r.claim_id}>
+                  <td className="text-muted">{(page - 1) * PAGE_SIZE + index + 1}</td>
                   <td className="fw-semibold">#{r.claim_id}</td>
                   <td><Link to={`/requests/${r.request_id}`}>#{r.request_id}</Link><div className="small text-muted">{r.from_city} → {r.to_city}</div></td>
                   <td>{r.employee_name}<div className="small text-muted">{r.employee_code}</div></td>
@@ -125,7 +134,19 @@ const FinanceClaims = () => {
             </tbody>
           </table>
         </div>
-        <div className="px-3 pb-3"><Pagination page={page} totalPages={totalPages} onPageChange={setPage} /></div>
+        <div className="px-3 pb-3">
+          {/* A status tab other than "All" counts as a filter in the footer. */}
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={appliedSearch.trim() !== ''}
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            loading={loading}
+          />
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 const { sql, connectDB } = require('../../config/db');
 const { columnFilterSql } = require('../../utils/columnFilters');
-const { parsePagination, buildPaginatedResponse } = require('../../utils/pagination');
+const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../../utils/pagination');
 const { parseRowsFromBuffer, getCell } = require('../../utils/spreadsheet');
 const { parseVendorTypes, serializeVendorTypes, ALLOWED_VENDOR_TYPES } = require('../../utils/vendorTypes');
 const { normalizeMobile } = require('../../utils/phone');
@@ -35,6 +35,10 @@ const listVendors = async (req, res) => {
       FROM tbl_vendors
       WHERE (@searchLike = '%%' OR vendor_code LIKE @searchLike OR vendor_name LIKE @searchLike OR email_id LIKE @searchLike)${countFilters}
     `);
+    // Footer "filtered from N total": only counted when a search / column filter is set.
+    const unfilteredCount = hasListFilters(req.query, VENDOR_FILTER_COLUMNS, ['search'])
+      ? (await pool.request().query('SELECT COUNT(*) AS totalCount FROM tbl_vendors')).recordset[0].totalCount
+      : countResult.recordset[0].totalCount;
 
     const listRequest = pool.request();
     listRequest.input('searchLike', sql.NVarChar, searchLike);
@@ -55,6 +59,7 @@ const listVendors = async (req, res) => {
         page,
         pageSize,
         totalCount: countResult.recordset[0].totalCount,
+        unfilteredCount,
         rows: listResult.recordset.map((v) => ({ ...v, vendor_type_list: v.vendor_type ? v.vendor_type.split(',') : [] }))
       })
     );

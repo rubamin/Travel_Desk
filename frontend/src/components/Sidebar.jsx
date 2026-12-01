@@ -2,7 +2,7 @@ import React, { useLayoutEffect } from 'react';
 import {
   LayoutDashboard, Plane, CheckCircle2, Route, ClipboardCheck,
   Users, Building2, MapPinned, ClipboardList, BedDouble, ListChecks, ShieldCheck, Wallet, GitBranch, Mail, PanelLeftClose, PanelLeftOpen, DatabaseZap,
-  FlaskConical
+  FlaskConical, Compass
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { NavLink } from 'react-router-dom';
@@ -23,7 +23,9 @@ const NAV_LINKS = [
   { label: 'Admin Routing', path: '/admin-routing', icon: Route, roles: ['HRAdmin', 'MainAdmin'] },
   { label: 'Booking Management', path: '/booking-management', icon: ClipboardCheck, roles: ['HRAdmin', 'MainAdmin'] },
   // Optional local-only UAT kit (frontend/src/uat is gitignored): shown only where that folder exists.
-  ...(Object.keys(import.meta.glob('../uat/UatTesting.jsx')).length ? [{ label: 'UAT Testing', path: '/uat', icon: FlaskConical, roles: ALL_ROLES }] : [])
+  ...(Object.keys(import.meta.glob('../uat/UatTesting.jsx')).length ? [{ label: 'UAT Testing', path: '/uat', icon: FlaskConical, roles: ALL_ROLES }] : []),
+  // Optional local-only Software Tour (frontend/src/tour is not in git): shown only where that folder exists.
+  ...(Object.keys(import.meta.glob('../tour/SoftwareTour.jsx')).length ? [{ label: 'Software Tour', path: '/tour', icon: Compass, roles: ALL_ROLES }] : [])
 ];
 
 // MainAdmin-only master-data modules, shown as their own section.

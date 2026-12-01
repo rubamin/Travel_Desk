@@ -105,14 +105,16 @@ const AdminRouting = () => {
                   <table className="table table-sm mb-0">
                     <thead>
                       <tr>
+                        <th>Sr. No</th>
                         <th>Service Type</th>
                         <th>Active Mappings</th>
                         <th>Wildcard Fallback</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {overview.serviceTypeCoverage.map((s) => (
+                      {overview.serviceTypeCoverage.map((s, index) => (
                         <tr key={s.serviceType}>
+                          <td className="text-muted">{index + 1}</td>
                           <td>{s.serviceType}</td>
                           <td>
                             {s.activeMappingCount === 0 ? (

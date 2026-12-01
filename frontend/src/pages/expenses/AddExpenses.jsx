@@ -6,6 +6,7 @@ import ExpenseSummaryPanel from '../../components/expenses/ExpenseSummaryPanel';
 import ApprovalRoutePanel from '../../components/booking/ApprovalRoutePanel';
 import FileDropzone from '../../components/booking/FileDropzone';
 import FileActions from '../../components/common/FileActions';
+import TableFooter from '../../components/common/TableFooter';
 import { requestFileUrl } from '../../utils/fileAccess';
 
 const EXPENSE_TYPES = ['Taxi', 'Meals', 'Hotel', 'Fuel', 'Toll/Parking', 'Miscellaneous'];
@@ -155,11 +156,12 @@ const AddExpenses = () => {
               <div className="table-responsive mb-3">
                 <table className="table table-sm align-middle">
                   <thead>
-                    <tr><th>Type</th><th>Description</th><th>Amount</th><th>Bills</th><th></th></tr>
+                    <tr><th>Sr. No</th><th>Type</th><th>Description</th><th>Amount</th><th>Bills</th><th></th></tr>
                   </thead>
                   <tbody>
-                    {claim.items.map((item) => (
+                    {claim.items.map((item, index) => (
                       <tr key={item.item_id} className={item.is_deviation ? 'table-warning' : ''}>
+                        <td className="text-muted">{index + 1}</td>
                         <td>
                           {item.expense_type}
                           {item.is_deviation ? <div><span className="badge bg-warning text-dark">Above entitlement</span></div> : null}
@@ -188,10 +190,11 @@ const AddExpenses = () => {
                       </tr>
                     ))}
                     {claim.items.length === 0 && (
-                      <tr><td colSpan={5} className="text-center text-muted py-3">No line items yet.</td></tr>
+                      <tr><td colSpan={6} className="text-center text-muted py-3">No line items yet.</td></tr>
                     )}
                   </tbody>
                 </table>
+                <TableFooter className="mt-1" total={claim.items.length} />
               </div>
 
               {isDraft && (

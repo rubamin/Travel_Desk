@@ -4,6 +4,7 @@ import api from '../../services/api';
 import ExpenseSummaryPanel from '../../components/expenses/ExpenseSummaryPanel';
 import { formatDate, formatDateTime, todayIso } from '../../utils/dateFormat';
 import FileActions from '../../components/common/FileActions';
+import TableFooter from '../../components/common/TableFooter';
 import DateInput from '../../components/common/DateInput';
 import { requestFileUrl } from '../../utils/fileAccess';
 import { rupees } from '../../utils/currency';
@@ -119,10 +120,11 @@ const ExpenseClaimReview = () => {
               <h6 className="fw-semibold mb-3">Line Items</h6>
               <div className="table-responsive">
                 <table className="table table-sm align-middle mb-0">
-                  <thead><tr><th>Type</th><th>Description</th><th>Amount</th><th>Bills</th></tr></thead>
+                  <thead><tr><th>Sr. No</th><th>Type</th><th>Description</th><th>Amount</th><th>Bills</th></tr></thead>
                   <tbody>
-                    {items.map((item) => (
+                    {items.map((item, index) => (
                       <tr key={item.item_id} className={item.is_deviation ? 'table-warning' : ''}>
+                        <td className="text-muted">{index + 1}</td>
                         <td>
                           {item.expense_type}
                           {item.is_deviation ? <div><span className="badge bg-warning text-dark">Above entitlement</span></div> : null}
@@ -148,6 +150,7 @@ const ExpenseClaimReview = () => {
                   </tbody>
                 </table>
               </div>
+              <TableFooter className="mt-2" total={items.length} />
             </div>
           </div>
 

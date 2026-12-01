@@ -29,8 +29,10 @@ const GETTERS = {
  * Column filters: pass `columnFilters` (useColumnFilters()) when the page
  * sends them to the server (paged list); without it the table filters
  * the rows it was given in the browser.
+ * `srOffset` = rows on earlier pages ((page - 1) * pageSize), so the
+ * "Sr. No" column keeps counting across pages of a server-paged list.
  */
-const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.', columnFilters = null }) => {
+const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.', columnFilters = null, srOffset = 0 }) => {
   const own = useColumnFilters();
   const cf = columnFilters || own;
   const shown = columnFilters ? (rows || []) : filterRows(rows, own.debounced, GETTERS, ['status']);
@@ -40,6 +42,7 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
   }
 
   const filterColumns = [
+    null, // Sr. No
     { key: 'request_id', placeholder: '#' },
     { key: 'requester' },
     ...(compact ? [] : [{ key: 'booking_for' }]),
@@ -56,6 +59,7 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
       <table className="table table-hover align-middle mb-0">
         <thead>
           <tr>
+            <th>Sr. No</th>
             <th>Req #</th>
             <th>Requester</th>
             {!compact && <th>Booking For</th>}
@@ -72,8 +76,9 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
           {shown.length === 0 && (
             <tr><td colSpan={filterColumns.length} className="text-center text-muted py-4">No request matches the filters.</td></tr>
           )}
-          {shown.map((row) => (
+          {shown.map((row, index) => (
             <tr key={row.request_id}>
+              <td className="text-muted">{srOffset + index + 1}</td>
               <td>#{row.request_id}</td>
               <td>{row.requester_name || row.requester_code}</td>
               {!compact && <td>{row.booking_for}</td>}
@@ -86,7 +91,7 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
               </td>
               {!compact && <td>{row.profit_center}</td>}
               <td>
-                <StatusBadge status={row.status} />
+                <StatusBadge status={row.status} label={row.status_display} />
                 {row.policy_deviation ? <span className="badge bg-warning text-dark ms-1" title="Policy Deviation">PD</span> : null}
                 {row.booking_deviation_status && (
                   <span

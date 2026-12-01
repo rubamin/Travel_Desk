@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { useColumnFilters, FilterRow } from '../../components/common/ColumnFilters';
-import Pagination from '../../components/admin/Pagination';
+import TableFooter from '../../components/common/TableFooter';
 import BulkUploadPanel from '../../components/admin/BulkUploadPanel';
 import DateInput from '../../components/common/DateInput';
 import { toIsoDateValue } from '../../utils/dateFormat';
@@ -26,6 +26,9 @@ const VendorMaster = () => {
   const cf = useColumnFilters();
   useEffect(() => { setPage(1); }, [cf.key]);
   const [totalPages, setTotalPages] = useState(1);
+  // Footer counts: rows matching the filters / rows with no filter.
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredCount, setUnfilteredCount] = useState(0);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -39,6 +42,8 @@ const VendorMaster = () => {
       const response = await api.get('/admin/vendors', { params: { page, pageSize: 10, search, ...cf.params } });
       setRows(response.data.rows);
       setTotalPages(response.data.totalPages);
+      setTotalCount(response.data.totalCount ?? 0);
+      setUnfilteredCount(response.data.unfilteredCount ?? response.data.totalCount ?? 0);
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load vendors.');
     } finally {
@@ -240,6 +245,7 @@ const VendorMaster = () => {
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
+                  <th>Sr. No</th>
                   <th>Code</th>
                   <th>Name</th>
                   <th>Type(s)</th>
@@ -249,11 +255,12 @@ const VendorMaster = () => {
                   <th>Status</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[{ key: 'code' }, { key: 'name' }, { key: 'type', options: ['Flight', 'Train', 'Hotel', 'Car'] }, { key: 'contact' }, { key: 'email' }, { key: 'mobile' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'code' }, { key: 'name' }, { key: 'type', options: ['Flight', 'Train', 'Hotel', 'Car'] }, { key: 'contact' }, { key: 'email' }, { key: 'mobile' }, { key: 'status', options: ['Active', 'Inactive'] }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row, index) => (
                   <tr key={row.id} className={row.is_active ? '' : 'text-muted'}>
+                    <td className="text-muted">{(page - 1) * 10 + index + 1}</td>
                     <td>{row.vendor_code}</td>
                     <td>{row.vendor_name}</td>
                     <td>
@@ -278,13 +285,22 @@ const VendorMaster = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && !loading && (
-                  <tr><td colSpan={8} className="text-center text-muted py-4">No vendors found.</td></tr>
+                  <tr><td colSpan={9} className="text-center text-muted py-4">No vendors found.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <TableFooter
+            total={totalCount}
+            unfilteredTotal={unfilteredCount}
+            filtered={cf.active || search.trim() !== ''}
+            page={page}
+            pageSize={10}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            loading={loading}
+          />
         </div>
       </div>
     </div>
