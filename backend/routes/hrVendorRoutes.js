@@ -9,7 +9,7 @@ const {
   listQuotationDeviations
 } = require('../controllers/hrVendorController');
 const {
-  uploadTicketByHR, approveTicket, listTicketDeviations, ticketDeviationDecision
+  uploadTicketByHR, deleteTicketByHR, approveTicket, listTicketDeviations, ticketDeviationDecision
 } = require('../controllers/ticketsController');
 const { requestVisaDocs } = require('../controllers/visaController');
 const { authenticate, authorize } = require('../middleware/authMiddleware');
@@ -43,6 +43,7 @@ router.post('/requests/:id/quotations/:quoteId/bh-decision', authorize(...LOGIN_
 
 // "No vendor needed" path (Taxi) and HR-on-behalf-of-vendor uploads.
 router.post('/requests/:id/upload-ticket', authorize(ROLES.HR_ADMIN, ROLES.MAIN_ADMIN), uploadTicketFile, uploadTicketByHR);
+router.delete('/requests/:id/tickets/:ticketId', authorize(ROLES.HR_ADMIN, ROLES.MAIN_ADMIN), deleteTicketByHR);
 router.post('/requests/:id/tickets/:ticketId/approve', authorize(ROLES.HR_ADMIN, ROLES.MAIN_ADMIN), approveTicket);
 
 // Booking amount entered by Admin / HR (no quotation) above the policy

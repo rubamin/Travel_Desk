@@ -180,7 +180,11 @@ const RequestView = () => {
             <>
               <Link to={`/hr/requests/${id}/send-to-vendors`} className="btn btn-outline-secondary">Send for Quotation</Link>
               <Link to={`/hr/requests/${id}/quotations`} className="btn btn-outline-secondary">Quotations</Link>
-              <Link to={`/hr/requests/${id}/upload-ticket`} className="btn btn-outline-secondary">Tickets / Documents</Link>
+              {request.status === 'Rejected' ? (
+                <button type="button" className="btn btn-outline-secondary" disabled title="This request is Rejected — tickets can't be uploaded">Tickets / Documents</button>
+              ) : (
+                <Link to={`/hr/requests/${id}/upload-ticket`} className="btn btn-outline-secondary">Tickets / Documents</Link>
+              )}
             </>
           )}
           {role !== 'HRAdmin' && role !== 'MainAdmin' && request.approver_user_id === user?.userId && (
@@ -226,7 +230,30 @@ const RequestView = () => {
       {/* Bookings above the policy limit — the traveler and Admin / HR both see these. */}
       <BookingDeviationList deviations={deviations} />
 
-  {showManagerPanel && <ApprovalDecisionPanel requestId={id} stage="Manager" title={`${WORKFLOW_ROLE_LABELS[request.current_approval_level] || 'Reporting Manager'} Decision`} onDecided={load} budgetCheck={budgetCheck} budgetAmount={request.budget_amount} />}
+  {showManagerPanel && (() => {
+    // Escalated (by the Reporting Manager) / sent (by Admin / HR) to the Business Head: Approve Escalation or Reject only.
+    const escalation = ['Escalation', 'HRReferral'].includes(request.open_step_stage);
+    return (
+      <>
+        {escalation && (
+          <div className="alert alert-info py-2">
+            This request was escalated to the Business Head. Every later step waits for this decision —
+            <strong> Approve Escalation</strong> sends it back to the step that escalated it; <strong>Reject</strong> stops the request.
+          </div>
+        )}
+        <ApprovalDecisionPanel
+          requestId={id}
+          stage="Manager"
+          title={escalation ? 'Business Head — Escalation Decision' : `${WORKFLOW_ROLE_LABELS[request.current_approval_level] || 'Reporting Manager'} Decision`}
+          onDecided={load}
+          budgetCheck={budgetCheck}
+          budgetAmount={request.budget_amount}
+          escalation={escalation}
+          allowEscalate={role !== 'BusinessHead' && request.current_approval_level !== 'BusinessHead'}
+        />
+      </>
+    );
+  })()}
   {hrStepOpen && (
         <HrBookingStepPanel
           requestId={id}
@@ -243,7 +270,15 @@ const RequestView = () => {
           <h6 className="fw-semibold mb-3">Request Details</h6>
           <div className="row">
             <DetailRow label="Booking For" value={isGroup ? `Group Booking (${members.length + 1} travelers)` : request.booking_for} />
-            {isGroup && <DetailRow label="Current Approver" value={request.approver_name ? `${request.approver_name}${request.approver_role ? ` (${request.approver_role})` : ''}` : '—'} />}
+            {/* The open STEP's role (Manager / Business Head …), not the person's role: a Business Head who is someone's Reporting Manager approves as "Reporting Manager". */}
+            {(isGroup || request.status === 'Pending Manager') && (
+              <DetailRow
+                label="Pending With"
+                value={request.approver_name
+                  ? `${request.approver_name} (${WORKFLOW_ROLE_LABELS[request.current_approval_level] || request.current_approval_level || 'Approver'})`
+                  : '—'}
+              />
+            )}}
             <DetailRow label="Requester" value={`${request.requester_name || request.requester_code} (${request.requester_code})`} />
             {request.target_employee_code && <DetailRow label="On Behalf Of" value={`${request.target_employee_name || ''} (${request.target_employee_code})`} />}
             {request.visitor_name && <DetailRow label="Visitor" value={`${request.visitor_name} (${request.visitor_mobile || '—'})`} />}

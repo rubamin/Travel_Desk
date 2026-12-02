@@ -53,6 +53,8 @@ const AUDIT_TITLES = {
   QuotationDeviationApproved: ['Business Head approved the above-policy quotation', 'success'],
   QuotationDeviationRejected: ['Business Head rejected the above-policy quotation', 'danger'],
   TicketUploaded: ['Ticket / booking document uploaded', 'info'],
+  TicketReplaced: ['Ticket / booking document replaced', 'info'],
+  TicketDeleted: ['Ticket / booking document deleted', 'warning'],
   TicketApproved: ['Ticket approved by Admin / HR — visible to the traveler', 'success'],
   TicketPolicyDeviation: ['Booking amount above policy limit — sent for deviation approval', 'warning'],
   HRBookingApproved: ['Admin / HR booked and approved their part', 'success'],

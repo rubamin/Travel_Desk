@@ -213,7 +213,7 @@ const listTicketsForRequest = async (req, res) => {
     // Bookings above the policy limit — shown to the traveler and to Admin / HR.
     const deviations = await getBookingDeviations(pool, travelRequest, items, services);
 
-    return res.status(200).json({ rows, items, policy, deviations, ticketsHidden });
+    return res.status(200).json({ rows, items, policy, deviations, ticketsHidden, requestStatus: travelRequest.status });
   } catch (error) {
     console.error('Failed to list tickets:', error);
     return res.status(500).json({ message: 'Server error while listing tickets.' });
@@ -241,8 +241,12 @@ const uploadTicketByHR = async (req, res) => {
   const { id } = req.params;
   const { vendorId, pnrBookingId, itemType, itemId } = req.body || {};
   const hrRemarks = String(req.body?.hrRemarks || '').trim();
+  // Replace: the booking's existing entry is swapped for this one.
+  // keepFile = keep its file when no new file is picked.
+  const replaceTicketId = Number(req.body?.replaceTicketId) || null;
+  const keepFile = Boolean(replaceTicketId) && String(req.body?.keepFile || '') === '1';
 
-  if (!req.file && !hrRemarks) {
+  if (!req.file && !hrRemarks && !keepFile) {
     return res.status(400).json({ message: 'Upload a ticket / document or write a remark — at least one of the two is required.' });
   }
   if (hrRemarks.length > 1000) {
@@ -284,6 +288,23 @@ const uploadTicketByHR = async (req, res) => {
       return res.status(400).json({ message: 'Pick the booking (journey / hotel / car) this remark is for.' });
     }
     const serviceType = item ? item.serviceType : itemServiceOf(travelRequest, 'Journey');
+
+    // One entry per booking: a second upload must Replace (or Delete) the first.
+    let replaced = null;
+    if (item) {
+      const existing = (await pool.request()
+        .input('requestId', sql.Int, id).input('itemType', sql.VarChar, item.itemType).input('itemId', sql.Int, item.itemId)
+        .query(`SELECT ticket_id, file_path, original_name FROM tbl_tickets
+                WHERE request_id = @requestId AND item_type = @itemType AND item_id = @itemId`)).recordset;
+      if (replaceTicketId) {
+        replaced = existing.find((t) => t.ticket_id === replaceTicketId) || null;
+        if (!replaced) return res.status(404).json({ message: 'The entry to replace was not found on this booking.' });
+      } else if (existing.length > 0) {
+        return res.status(409).json({ message: `${item.label} already has a ticket / remark. Use Replace to change it, or Delete it first.` });
+      }
+    } else if (replaceTicketId) {
+      return res.status(400).json({ message: 'Pick the booking (journey / hotel / car) of the entry to replace.' });
+    }
 
     // Quotation above the policy limit for THIS service still waiting on
     // the Business Head -> nothing may be booked for it yet.
@@ -357,14 +378,22 @@ const uploadTicketByHR = async (req, res) => {
       }
     }
 
-    const filePath = req.file ? await writeTicketFileToDisk(id, req.file) : null;
+    let filePath = req.file ? await writeTicketFileToDisk(id, req.file) : null;
+    let originalName = req.file ? (req.file.originalname || null) : null;
+    if (replaced) {
+      if (!req.file && keepFile) {
+        filePath = replaced.file_path;
+        originalName = replaced.original_name;
+      }
+      await pool.request().input('ticketId', sql.Int, replaced.ticket_id).query('DELETE FROM tbl_tickets WHERE ticket_id = @ticketId');
+    }
 
     const insertResult = await pool.request()
       .input('requestId', sql.Int, id)
       .input('vendorId', sql.Int, vendorId || null)
       .input('uploadedByUserId', sql.Int, req.user.userId)
       .input('filePath', sql.VarChar, filePath)
-      .input('originalName', sql.VarChar, req.file ? (req.file.originalname || null) : null)
+      .input('originalName', sql.VarChar, originalName)
       .input('pnrBookingId', sql.VarChar, pnrBookingId || null)
       .input('itemType', sql.VarChar, item ? item.itemType : null)
       .input('itemId', sql.Int, item ? item.itemId : null)
@@ -427,8 +456,8 @@ const uploadTicketByHR = async (req, res) => {
     await writeAuditLog({
       requestId: Number(id),
       userId: req.user.userId,
-      action: 'TicketUploaded',
-      newValue: `${item ? item.label : 'Whole request'} (${what})`
+      action: replaced ? 'TicketReplaced' : 'TicketUploaded',
+      newValue: `${item ? item.label : 'Whole request'} (${what || 'document kept'})`
     });
 
     const travelerLookup = await pool.request().input('requestId', sql.Int, id).query(`
@@ -455,6 +484,52 @@ const uploadTicketByHR = async (req, res) => {
   } catch (error) {
     console.error('Failed to upload ticket:', error);
     return res.status(500).json({ message: 'Server error while uploading ticket.' });
+  }
+};
+
+/**
+ * DELETE /api/hr/requests/:id/tickets/:ticketId
+ * Admin / HR removes an entry (e.g. uploaded twice by mistake). Only the
+ * HR of that entry's service (or Main Admin), and only while bookings may
+ * still be changed (never on a Rejected request). At the Admin / HR step
+ * their approval of that service is withdrawn — they approve again.
+ */
+const deleteTicketByHR = async (req, res) => {
+  const { id, ticketId } = req.params;
+  try {
+    const pool = await connectDB();
+    if (!(await assertHRAdminHandlesRequest(req.user, Number(id)))) {
+      return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
+    }
+    const travelRequest = await getTravelRequest(pool, id);
+    if (!travelRequest) return res.status(404).json({ message: 'Travel request not found.' });
+    const blocked = bookingBlockedReason(travelRequest);
+    if (blocked) return res.status(409).json({ message: blocked });
+
+    const ticket = (await pool.request().input('ticketId', sql.Int, ticketId).input('requestId', sql.Int, id)
+      .query('SELECT ticket_id, item_type, item_id, service_type, original_name, hr_remarks FROM tbl_tickets WHERE ticket_id = @ticketId AND request_id = @requestId')).recordset[0];
+    if (!ticket) return res.status(404).json({ message: 'Entry not found on this request.' });
+    if (ticket.service_type) {
+      const services = await getHandledServices(req.user, Number(id));
+      if (!handles(services, ticket.service_type)) {
+        return res.status(403).json({ message: `You are not the Admin / HR mapped to ${ticket.service_type} for this request.` });
+      }
+    }
+
+    await pool.request().input('ticketId', sql.Int, ticket.ticket_id).query('DELETE FROM tbl_tickets WHERE ticket_id = @ticketId');
+    if (isHrStepOpen(travelRequest) && ticket.service_type) {
+      await revokeHrServiceApproval(pool, Number(id), ticket.service_type);
+    }
+    await writeAuditLog({
+      requestId: Number(id),
+      userId: req.user.userId,
+      action: 'TicketDeleted',
+      oldValue: `${ticket.item_type ? `${ticket.item_type} #${ticket.item_id}` : 'Whole request'}: ${ticket.original_name || ''}${ticket.hr_remarks ? ` — ${ticket.hr_remarks}` : ''}`.slice(0, 1000)
+    });
+    return res.status(200).json({ message: 'Entry deleted.' });
+  } catch (error) {
+    console.error('Failed to delete ticket:', error);
+    return res.status(500).json({ message: 'Server error while deleting the entry.' });
   }
 };
 
@@ -728,5 +803,5 @@ const getHrStep = async (req, res) => {
 };
 
 module.exports = {
-  listTicketsForRequest, uploadTicketByHR, approveTicket, listTicketDeviations, ticketDeviationDecision, getHrStep
+  listTicketsForRequest, uploadTicketByHR, deleteTicketByHR, approveTicket, listTicketDeviations, ticketDeviationDecision, getHrStep
 };

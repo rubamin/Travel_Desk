@@ -24,7 +24,9 @@ const quoteServiceOf = (serviceType) => (String(serviceType || '').startsWith('F
  * workflow, approving then sends the request through the Policy
  * Deviation workflow (HrBookingStepPanel at the top of the page).
  */
-const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApprove }) => {
+const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApprove, onDelete, locked }) => {
+  // One entry per booking: once it has one, the form opens only to Replace it.
+  const [replacing, setReplacing] = useState(null);
   const [files, setFiles] = useState([]);
   const [remarks, setRemarks] = useState('');
   const [pnr, setPnr] = useState('');
@@ -40,16 +42,34 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
   // No finalized vendor quotation for this service -> the amount is
   // checked against the policy limit (same as the backend does on save).
   const checksPolicy = Boolean(policy) && !policy.quoteFinalized;
-  const amountRequired = checksPolicy && (item.amount === null || item.amount === undefined);
+  const amountRequired = checksPolicy && (item.amount === null || item.amount === undefined || Boolean(replacing));
   const typedAmount = amount === '' ? null : Number(amount);
   const newTotal = checksPolicy && typedAmount !== null
     ? Number(policy.total || 0) - Number(item.amount || 0) + typedAmount
     : null;
   const overPolicy = newTotal !== null && policy.cap !== null && policy.cap !== undefined && newTotal > policy.cap;
 
+  const keepsOldFile = Boolean(replacing && (replacing.file_path || replacing.original_name) && files.length === 0);
+  const showForm = !locked && (entries.length === 0 || Boolean(replacing));
+
+  const startReplace = (t) => {
+    setReplacing(t);
+    setFiles([]);
+    setRemarks(t.hr_remarks || '');
+    setPnr(t.pnr_booking_id || '');
+    setVendorId(t.vendor_id ? String(t.vendor_id) : '');
+    setAmount(t.amount !== null && t.amount !== undefined ? String(t.amount) : '');
+    setDeviationReason(t.deviation_reason || '');
+    setMessage(null);
+  };
+  const cancelReplace = () => {
+    setReplacing(null);
+    setFiles([]); setRemarks(''); setPnr(''); setVendorId(''); setAmount(''); setDeviationReason('');
+  };
+
   const save = async (e) => {
     e.preventDefault();
-    if (files.length === 0 && !remarks.trim()) {
+    if (files.length === 0 && !remarks.trim() && !keepsOldFile) {
       setMessage({ type: 'danger', text: 'Upload a ticket / document or write remarks — at least one is required.' });
       return;
     }
@@ -73,8 +93,13 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
       if (vendorId) formData.append('vendorId', vendorId);
       if (typedAmount !== null) formData.append('amount', String(typedAmount));
       if (overPolicy) formData.append('deviationReason', deviationReason.trim());
+      if (replacing) {
+        formData.append('replaceTicketId', String(replacing.ticket_id));
+        if (keepsOldFile) formData.append('keepFile', '1');
+      }
       const res = await api.post(`/hr/requests/${requestId}/upload-ticket`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
       setMessage({ type: res.data.deviation ? 'warning' : 'success', text: res.data.message });
+      setReplacing(null);
       setFiles([]); setRemarks(''); setPnr(''); setVendorId(''); setAmount(''); setDeviationReason('');
       onSaved();
     } catch (err) {
@@ -97,8 +122,18 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
           </div>
         </div>
 
+        {showForm && (
         <form onSubmit={save}>
+          {replacing && (
+            <div className="alert alert-info py-2 small">
+              Replacing the entry added {replacing.original_name ? `with "${replacing.original_name}"` : 'with remarks only'} — saving swaps it for this one.
+              {keepsOldFile && ' No new file picked: the current file is kept.'}
+            </div>
+          )}
           <div className="row g-3">
+            <div className="col-12">
+              <div className="small fw-semibold text-danger">* Ticket / Document OR Remarks — at least one of the two is mandatory.</div>
+            </div>
             <div className="col-md-6">
               <FileDropzone label="Ticket / Document" multiple={false} files={files} onChange={setFiles} />
             </div>
@@ -185,17 +220,33 @@ const BookingCard = ({ requestId, item, policy, vendors, entries, onSaved, onApp
             )}
 
             <div className="col-12 text-end">
+              {replacing && (
+                <button className="btn btn-outline-secondary me-2" type="button" onClick={cancelReplace} disabled={saving}>Cancel</button>
+              )}
               <button className={`btn ${overPolicy ? 'btn-danger' : 'btn-primary'}`} type="submit" disabled={saving}>
-                {saving ? 'Saving...' : (overPolicy ? 'Save with Deviation' : 'Save')}
+                {saving ? 'Saving...' : (overPolicy ? 'Save with Deviation' : replacing ? 'Replace' : 'Save')}
               </button>
             </div>
           </div>
         </form>
+        )}
         {message && <div className={`alert alert-${message.type} mt-3 mb-0 py-2`}>{message.text}</div>}
 
         {entries.length > 0 && (
           <div className="mt-3">
-            <TicketList tickets={entries.map((t) => ({ ...t, item_label: null }))} requestId={requestId} onApprove={onApprove} showPolicy />
+            {!locked && !replacing && (
+              <div className="small text-muted mb-2">
+                This booking already has its ticket / remark. Uploaded the wrong one (or twice)? Use <strong>Replace</strong> or <strong>Delete</strong>.
+              </div>
+            )}
+            <TicketList
+              tickets={entries.map((t) => ({ ...t, item_label: null }))}
+              requestId={requestId}
+              onApprove={locked ? null : onApprove}
+              onReplace={locked || replacing ? null : startReplace}
+              onDelete={locked || replacing ? null : onDelete}
+              showPolicy
+            />
           </div>
         )}
       </div>
@@ -383,6 +434,7 @@ const HRUploadTicket = () => {
   const [items, setItems] = useState([]);
   const [policy, setPolicy] = useState({});
   const [deviations, setDeviations] = useState([]);
+  const [requestStatus, setRequestStatus] = useState(null);
   const [error, setError] = useState('');
   const redirectIfNoAccess = useNoAccessRedirect();
 
@@ -397,6 +449,7 @@ const HRUploadTicket = () => {
       setItems(ticketsRes.data.items || []);
       setPolicy(ticketsRes.data.policy || {});
       setDeviations(ticketsRes.data.deviations || []);
+      setRequestStatus(ticketsRes.data.requestStatus || null);
     } catch (err) {
       if (redirectIfNoAccess(err)) return;
       setError(err.response?.data?.message || 'Failed to load bookings.');
@@ -415,7 +468,23 @@ const HRUploadTicket = () => {
     }
   };
 
+  const handleDelete = async (ticket) => {
+    // eslint-disable-next-line no-alert
+    if (!window.confirm(`Delete this entry${ticket.original_name ? ` ("${ticket.original_name}")` : ''}? This cannot be undone.`)) return;
+    setError('');
+    try {
+      await api.delete(`/hr/requests/${id}/tickets/${ticket.ticket_id}`);
+      load();
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to delete.');
+    }
+  };
+
+  // No uploads on a Rejected request (the backend refuses them too).
+  const locked = requestStatus === 'Rejected';
   const entriesFor = (item) => tickets.filter((t) => t.item_type === item.itemType && t.item_id === item.itemId);
+  // "Same ticket for several bookings" only for bookings that have no entry yet.
+  const openItems = items.filter((i) => entriesFor(i).length === 0);
   const older = tickets.filter((t) => !t.item_type);
   const pendingCount = items.filter((i) => entriesFor(i).length === 0).length;
 
@@ -433,6 +502,13 @@ const HRUploadTicket = () => {
       </div>
 
       {error && <div className="alert alert-danger">{error}</div>}
+      {locked && <div className="alert alert-danger">This request is Rejected — tickets / documents can't be uploaded.</div>}
+      {!locked && (
+        <div className="alert alert-light border py-2 small mb-3">
+          <span className="text-danger fw-semibold">*</span> For every booking, a <strong>Ticket / Document</strong> or <strong>Remarks</strong> is mandatory — at least one of the two.
+          Each booking takes one entry; use Replace / Delete to correct it.
+        </div>
+      )}
 
       {/* Admin / HR step of the approval workflow: approve here once your bookings are done. */}
       <HrBookingStepPanel requestId={id} refreshKey={tickets.length} showUploadLink={false} onDecided={load} />
@@ -448,8 +524,8 @@ const HRUploadTicket = () => {
         <div className="alert alert-light border">No bookings on this request are mapped to you.</div>
       )}
 
-      {items.length > 1 && (
-        <BulkUploadCard requestId={id} items={items} policy={policy} vendors={vendors} onSaved={load} />
+      {!locked && openItems.length > 1 && (
+        <BulkUploadCard requestId={id} items={openItems} policy={policy} vendors={vendors} onSaved={load} />
       )}
 
       {items.map((item) => (
@@ -462,6 +538,8 @@ const HRUploadTicket = () => {
           entries={entriesFor(item)}
           onSaved={load}
           onApprove={handleApprove}
+          onDelete={handleDelete}
+          locked={locked}
         />
       ))}
 

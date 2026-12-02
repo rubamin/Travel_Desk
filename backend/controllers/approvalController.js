@@ -4,7 +4,8 @@ const { recordAudit } = require('../utils/auditLog');
 const { assertHRAdminHandlesRequest } = require('../utils/hrAccess');
 const { resolveStageOrInsert } = require('../models/approvalModel');
 const {
-  roleLabel, activateNextStep, cancelPendingSteps, applyDeviationRouting, notifyMappedHrAdmins, referHrStepToBusinessHead
+  roleLabel, activateNextStep, cancelPendingSteps, applyDeviationRouting, notifyMappedHrAdmins, referHrStepToBusinessHead,
+  escalateStepToBusinessHead, openStepStage, BH_REFERRAL_STAGES
 } = require('../utils/approvalWorkflow');
 const {
   getHrStepStatus, approveHrServices, markOverPolicyTickets, clearHrStep, isHrStepOpen
@@ -20,19 +21,6 @@ async function getTravelRequestRow(pool, requestId) {
     FROM tbl_travel_requests WHERE request_id = @id
   `);
   return result.recordset[0] || null;
-}
-
-async function writeApprovalLog(pool, { requestId, approvalLevel, approverUserId, action, comment }) {
-  await pool.request()
-    .input('requestId', sql.Int, requestId)
-    .input('approvalLevel', sql.VarChar, approvalLevel)
-    .input('approverUserId', sql.Int, approverUserId)
-    .input('action', sql.VarChar, action)
-    .input('comment', sql.NVarChar, comment || null)
-    .query(`
-      INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment)
-      VALUES (@requestId, @approvalLevel, @approverUserId, @action, @comment)
-    `);
 }
 
 async function notifyTraveler(pool, travelRequest, message) {
@@ -113,8 +101,8 @@ const managerDecision = async (req, res) => {
   if (!['Approved', 'Rejected', 'NeedsMoreInfo', 'Escalated'].includes(action)) {
     return res.status(400).json({ message: 'action must be Approved, Rejected, NeedsMoreInfo, or Escalated.' });
   }
-  if ((action === 'Rejected' || action === 'NeedsMoreInfo') && !comment) {
-    return res.status(400).json({ message: 'A comment is required when rejecting or requesting more info.' });
+  if ((action === 'Rejected' || action === 'NeedsMoreInfo' || action === 'Escalated') && !comment) {
+    return res.status(400).json({ message: 'A comment is required when rejecting, requesting more info or escalating.' });
   }
 
   try {
@@ -132,23 +120,25 @@ const managerDecision = async (req, res) => {
 
     const stepLevel = travelRequest.current_approval_level || 'Manager';
     const stepLabel = roleLabel(stepLevel);
+    // Sent to the Business Head (escalation / Admin / HR referral): only Approve or Reject.
+    const referral = BH_REFERRAL_STAGES.includes(await openStepStage(pool, Number(id)));
+    if (referral && (action === 'NeedsMoreInfo' || action === 'Escalated')) {
+      return res.status(400).json({ message: 'This request was escalated to you — Approve the escalation or Reject it.' });
+    }
 
     if (action === 'Escalated') {
-      // Informational only: the request stays on this step.
-      await writeApprovalLog(pool, { requestId: id, approvalLevel: 'BusinessHead', approverUserId: req.user.userId, action: 'Escalated', comment });
-      await recordAudit(Number(id), req.user.userId, 'ManagerEscalated', `status=${travelRequest.status}`, 'escalated to BusinessHead');
-
-      const travelerCode = travelRequest.target_employee_code || travelRequest.requester_code;
-      const travelerProfile = await pool.request().input('code', sql.VarChar, travelerCode).query(
-        'SELECT business_head_id FROM tbl_employees WHERE employee_code = @code'
-      );
-      const businessHeadId = travelerProfile.recordset[0]?.business_head_id;
-      if (businessHeadId) {
-        await notify(businessHeadId, Number(id), `Request #${id} was escalated to you by the Reporting Manager for review.`);
+      // The Business Head never escalates (to themselves).
+      if (stepLevel === 'BusinessHead' || req.user.role === ROLES.BUSINESS_HEAD) {
+        return res.status(400).json({ message: 'A Business Head cannot escalate to the Business Head — approve or reject the request.' });
       }
-      await notifyTraveler(pool, travelRequest, `Your request #${id} was escalated to the Business Head for review.`);
-
-      return res.status(200).json({ message: 'Request escalated to Business Head.' });
+      // The request moves to the Business Head; every later step waits.
+      const byName = (await pool.request().input('uid', sql.Int, req.user.userId)
+        .query('SELECT employee_name FROM tbl_employees WHERE id = @uid')).recordset[0]?.employee_name || null;
+      const result = await escalateStepToBusinessHead(pool, Number(id), { fromLevel: stepLevel, byUserId: req.user.userId, byName, comment });
+      if (result.error) return res.status(409).json({ message: result.error });
+      await recordAudit(Number(id), req.user.userId, 'ManagerEscalated', `status=${travelRequest.status}`, `Escalated to Business Head (${result.approverName}): ${comment}`);
+      await notifyTraveler(pool, travelRequest, `Your request #${id} was escalated to the Business Head (${result.approverName}) — it waits for their decision.`);
+      return res.status(200).json({ message: `Request escalated to the Business Head (${result.approverName}). Nothing moves on until they approve or reject it.` });
     }
 
     await resolveStageOrInsert(pool, { requestId: id, approvalLevel: stepLevel, approverUserId: req.user.userId, action, comment });

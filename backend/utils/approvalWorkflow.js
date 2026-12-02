@@ -895,8 +895,37 @@ async function businessHeadForRequest(pool, requestId) {
  * @returns {Promise<{error?: string, approverName?: string}>}
  */
 async function referHrStepToBusinessHead(pool, requestId, { hrUserId, hrName, comment }) {
+  const note = `Sent by Admin / HR${hrName ? ` (${hrName})` : ''} for approval before booking: ${comment}`;
+  const result = await referStepToBusinessHead(pool, requestId, {
+    fromLevel: 'HRAdmin', byUserId: hrUserId, note, stage: 'HRReferral', notOpenError: 'This request is not at the Admin / HR step.'
+  });
+  return result.error ? result : { ...result, hrUserId };
+}
+
+/**
+ * Escalation by the approver of the open step (Reporting Manager /
+ * Specific Approver): the request goes to the Business Head and EVERY
+ * later step waits (workflow_stage 'Escalation'). The Business Head can
+ * only Approve the escalation (the request comes back to the escalating
+ * step, then the rest of the workflow in its order) or Reject it (the
+ * request stops).
+ */
+async function escalateStepToBusinessHead(pool, requestId, { fromLevel, byUserId, byName, comment }) {
+  const note = `Escalated by ${roleLabel(fromLevel)}${byName ? ` (${byName})` : ''}: ${comment}`;
+  return referStepToBusinessHead(pool, requestId, {
+    fromLevel, byUserId, note, stage: 'Escalation', notOpenError: 'This request is not at your approval step.'
+  });
+}
+
+/**
+ * The open step (`fromLevel`) becomes a Business Head step (`stage`);
+ * the same step comes again right after it, followed by the rest of the
+ * workflow in its original order.
+ */
+async function referStepToBusinessHead(pool, requestId, { fromLevel, byUserId, note: noteText, stage, notOpenError }) {
   const bh = await businessHeadForRequest(pool, requestId);
   if (bh.error) return { error: bh.error };
+  if (bh.id === byUserId) return { error: 'You are the Business Head of this traveler — approve or reject the request yourself.' };
 
   const tx = new sql.Transaction(pool);
   await tx.begin();
@@ -907,24 +936,31 @@ async function referHrStepToBusinessHead(pool, requestId, { hrUserId, hrName, co
       WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
       ORDER BY log_id ASC
     `)).recordset;
-    if (!rows.length || rows[0].approval_level !== 'HRAdmin') {
+    if (!rows.length || rows[0].approval_level !== fromLevel) {
       await tx.rollback();
-      return { error: 'This request is not at the Admin / HR step.' };
+      return { error: notOpenError };
     }
     const [hrRow, ...rest] = rows;
-    const note = `Sent by Admin / HR${hrName ? ` (${hrName})` : ''} for approval before booking: ${comment}`.slice(0, 500);
+    const note = String(noteText).slice(0, 500);
     await new sql.Request(tx)
       .input('logId', sql.Int, hrRow.log_id)
       .input('bh', sql.Int, bh.id)
       .input('note', sql.NVarChar, note)
-      .query(`UPDATE tbl_approval_log SET approval_level = 'BusinessHead', approver_user_id = @bh, comment = @note, workflow_stage = 'HRReferral'
+      .input('stage', sql.VarChar, stage)
+      .query(`UPDATE tbl_approval_log SET approval_level = 'BusinessHead', approver_user_id = @bh, comment = @note, workflow_stage = @stage
               WHERE log_id = @logId`);
     // Re-insert so the order stays: Business Head -> Admin / HR -> the rest.
     if (rest.length) {
       await new sql.Request(tx).input('id', sql.Int, requestId)
         .query(`DELETE FROM tbl_approval_log WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending' AND log_id > ${Number(hrRow.log_id)}`);
     }
-    const reinsert = [{ approval_level: 'HRAdmin', approver_user_id: null, comment: null, workflow_stage: hrRow.workflow_stage }, ...rest];
+    // The escalating step itself comes back after the Business Head.
+    const reinsert = [{
+      approval_level: hrRow.approval_level,
+      approver_user_id: fromLevel === 'HRAdmin' ? null : hrRow.approver_user_id,
+      comment: fromLevel === 'HRAdmin' ? null : hrRow.comment,
+      workflow_stage: hrRow.workflow_stage
+    }, ...rest];
     for (const r of reinsert) {
       // eslint-disable-next-line no-await-in-loop
       await new sql.Request(tx)
@@ -943,8 +979,19 @@ async function referHrStepToBusinessHead(pool, requestId, { hrUserId, hrName, co
   }
 
   const next = await activateNextStep(pool, requestId);
-  return { approverName: next.approverName || bh.name, hrUserId };
+  return { approverName: next.approverName || bh.name };
 }
+
+/** Workflow stage of the open step ('HRReferral' / 'Escalation' = sent to the Business Head), or null. */
+async function openStepStage(pool, requestId) {
+  const r = await pool.request().input('id', sql.Int, requestId).query(`
+    SELECT TOP 1 workflow_stage FROM tbl_approval_log
+    WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
+    ORDER BY log_id ASC
+  `);
+  return r.recordset[0]?.workflow_stage || null;
+}
+const BH_REFERRAL_STAGES = Object.freeze(['HRReferral', 'Escalation']);
 
 module.exports = {
   REQUEST_TYPES,
@@ -977,5 +1024,8 @@ module.exports = {
   listBusinessHeads,
   notifyMappedHrAdmins,
   businessHeadForRequest,
-  referHrStepToBusinessHead
+  referHrStepToBusinessHead,
+  escalateStepToBusinessHead,
+  openStepStage,
+  BH_REFERRAL_STAGES
 };

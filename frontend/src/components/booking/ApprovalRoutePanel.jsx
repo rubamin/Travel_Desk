@@ -119,9 +119,10 @@ const WorkflowRoute = ({
             <>
               <div className="fw-semibold small mt-2">If the booking is above / outside the travel policy (Policy Deviation)</div>
               <ol className="small text-muted mb-0 ps-3">
-                {preview.deviation.filter((step) => step.role !== 'HRAdmin').map((step, index) => (
+                {/* Every step the Main Admin set, Admin / HR included — the user sees the whole route. */}
+                {preview.deviation.map((step, index) => (
                   // eslint-disable-next-line react/no-array-index-key
-                  <li key={`dev-${step.role}-${index}`} className={step.skipped || step.duplicate ? 'text-decoration-line-through' : ''}>
+                  <li key={`dev-${step.role}-${index}`} className={(step.skipped || step.duplicate) && step.role !== 'HRAdmin' ? 'text-decoration-line-through' : ''}>
                     {step.label}
                     {step.approverName ? <>: <strong>{step.approverName}</strong></> : null}
                     {stepNote(step)}

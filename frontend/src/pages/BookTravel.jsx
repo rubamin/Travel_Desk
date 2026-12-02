@@ -10,7 +10,7 @@ import FileDropzone from '../components/booking/FileDropzone';
 import ApprovalRoutePanel from '../components/booking/ApprovalRoutePanel';
 import GroupMembersForm, { GroupTravelerDetails, groupTravelerDetailsError, emptyMember, isMemberComplete } from '../components/booking/GroupMembersForm';
 import ProfitCenterSelect from '../components/common/ProfitCenterSelect';
-import { formatDate, formatTime } from '../utils/dateFormat';
+import { formatDate, formatTime, toLocalDateTimeValue } from '../utils/dateFormat';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { daysBetween, deriveTripDates } from '../utils/tripDates';
 import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
@@ -181,7 +181,131 @@ const initialFormState = {
 
 const BOOKING_FOR_OPTIONS = ['Self', 'On Behalf Of', 'Visitor', 'Group'];
 
-const BookTravel = () => {
+// Edit: the server folds the Visa / Advance / Passport / Gift remarks into
+// business_justification as a last block of "Visa: ..." lines — split
+// them back out into their own fields.
+const NOTE_RE = /^(Visa|Advance|Passport|Gift): (.*)$/;
+function splitJustification(text) {
+  const notes = {};
+  const parts = String(text || '').split('\n\n');
+  const lastLines = (parts[parts.length - 1] || '').split('\n');
+  if (parts.length && lastLines.length && lastLines.every((l) => NOTE_RE.test(l))) {
+    parts.pop();
+    lastLines.forEach((l) => { const [, key, value] = l.match(NOTE_RE); notes[key] = value; });
+  }
+  return { justification: parts.join('\n\n'), notes };
+}
+
+const str = (v) => (v === null || v === undefined ? '' : String(v));
+const dt = (v) => (v ? toLocalDateTimeValue(v) : '');
+
+/** GET /requests/:id reply -> the Book Travel form (edit a Draft / Needs More Info request). */
+function formFromRequest({ request: r, legs = [], hotels = [], cars = [], members = [] }) {
+  const requestType = r.trip_mode === 'Flight'
+    ? (r.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic')
+    : r.trip_mode;
+  const { justification, notes } = splitJustification(r.business_justification);
+  // "Cash Currency, Card — remarks"
+  let advanceCash = false;
+  let advanceCard = false;
+  let advanceRemarks = notes.Advance || '';
+  if (advanceRemarks) {
+    const [head, ...rest] = advanceRemarks.split(' — ');
+    const modes = head.split(', ');
+    if (modes.every((m) => ADVANCE_MODES.some(([, label]) => label === m))) {
+      advanceCash = modes.includes('Cash Currency');
+      advanceCard = modes.includes('Card');
+      advanceRemarks = rest.join(' — ');
+    }
+  }
+  const formLegs = legs.map((l) => ({
+    from_city: str(l.from_city),
+    to_city: str(l.to_city),
+    pickup_address: str(l.pickup_address),
+    drop_address: str(l.drop_address),
+    departure_datetime: dt(l.departure_datetime),
+    arrival_datetime: dt(l.arrival_datetime),
+    frequent_flyer_number: str(l.frequent_flyer_number),
+    age_years: str(l.age_years),
+    booking_name_aadhaar: str(l.booking_name_aadhaar),
+    remarks: str(l.remarks)
+  }));
+  const first = formLegs[0] || {};
+  return {
+    ...initialFormState,
+    booking_for: r.booking_for,
+    target_employee_id: r.target_employee_id || null,
+    visitor_name: str(r.visitor_name),
+    visitor_mobile: str(r.visitor_mobile),
+    remarks: str(r.remarks),
+    members: members.map((m) => ({
+      ...emptyMember(m.member_type || 'Employee'),
+      member_type: m.member_type || 'Employee',
+      employee_id: m.employee_id || null,
+      employee_code: str(m.employee_code),
+      member_name: str(m.member_name),
+      mobile_number: str(m.mobile_number),
+      age_years: str(m.age_years),
+      booking_name_aadhaar: str(m.booking_name_aadhaar),
+      frequent_flyer_number: str(m.frequent_flyer_number),
+      passport_number: str(m.passport_number),
+      remarks: str(m.remarks)
+    })),
+    selected_business_head_id: r.selected_business_head_id || null,
+    requester_traveler: {
+      age_years: str(first.age_years),
+      booking_name_aadhaar: str(first.booking_name_aadhaar),
+      frequent_flyer_number: str(first.frequent_flyer_number)
+    },
+    profit_center: str(r.profit_center),
+    request_type: requestType,
+    trip_type: requestType === 'Car' ? 'One-way' : (r.trip_type || 'One-way'),
+    legs: formLegs.length ? formLegs : [requestType === 'Car' ? emptyCarLeg() : emptyLeg()],
+    car_required: Boolean(r.car_required) && cars.length > 0,
+    cars: cars.length
+      ? cars.map((c) => ({
+        city: str(c.city),
+        pickup_address: str(c.pickup_address),
+        drop_address: str(c.drop_address),
+        pickup_datetime: dt(c.pickup_datetime),
+        drop_datetime: dt(c.drop_datetime),
+        remarks: str(c.remarks)
+      }))
+      : [emptyCar()],
+    hotel_required: Boolean(r.hotel_required) && hotels.length > 0,
+    hotels: hotels.length
+      ? hotels.map((h) => ({
+        city: str(h.city),
+        arrival_datetime: dt(h.arrival_datetime),
+        departure_datetime: dt(h.departure_datetime),
+        stay_days: str(h.stay_days),
+        stay_nights: str(h.stay_nights),
+        remarks: str(h.remarks)
+      }))
+      : [emptyHotel()],
+    budget_amount: str(r.budget_amount),
+    visa_required: Boolean(r.visa_required),
+    visa_remarks: notes.Visa || '',
+    advance_required: Boolean(r.advance_required),
+    advance_cash: advanceCash,
+    advance_card: advanceCard,
+    advance_remarks: advanceRemarks,
+    passport_required: Boolean(r.passport_required),
+    passport_remarks: notes.Passport || '',
+    gift_required: Boolean(r.gift_required),
+    gift_remarks: notes.Gift || '',
+    special_requirement: str(r.special_requirement),
+    special_requirement_amount: str(r.special_requirement_amount),
+    business_justification: justification
+  };
+}
+
+/**
+ * `editId` (from /travel-request/:id/edit — TravelRequestForm.jsx): edit
+ * that Draft / Needs More Info request in this same form. Nothing is
+ * auto-saved as a draft meanwhile; Submit replaces the same request.
+ */
+const BookTravel = ({ editId = null }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
 
@@ -517,7 +641,9 @@ const BookTravel = () => {
       business_justification: form.business_justification || null,
       use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0),
       // Submitting a saved draft fills in that same request (same ID).
-      draft_id: draftId || null,
+      draft_id: editId ? null : (draftId || null),
+      // Edit: replace this same request (Draft / Needs More Info).
+      edit_id: editId || null,
       isDraft
     };
   };
@@ -570,10 +696,46 @@ const BookTravel = () => {
     if (searchParams.get('draft')) setSearchParams({}, { replace: true });
   };
 
+  // Edit: load the request into the form. draftReady stays false, so
+  // nothing is kept in the browser or auto-saved as a new draft.
+  const [editLoading, setEditLoading] = useState(Boolean(editId));
+  const [editAadhaarOnFile, setEditAadhaarOnFile] = useState(false);
+  const [editTargetLabel, setEditTargetLabel] = useState('');
+  useEffect(() => {
+    if (!editId) return undefined;
+    let cancelled = false;
+    api.get(`/requests/${editId}`)
+      .then((res) => {
+        if (cancelled) return;
+        // Drafts saved from Book Travel (any step) continue as drafts.
+        if (res.data.canContinueDraft) {
+          navigate(`/travel-request?draft=${editId}`, { replace: true });
+          return;
+        }
+        if (!res.data.canEdit) {
+          setError('This request can no longer be edited (only Draft or Needs More Info requests can be).');
+          return;
+        }
+        const r = res.data.request;
+        setForm(formFromRequest(res.data));
+        setEditAadhaarOnFile(Boolean(res.data.aadhaarOnFile));
+        if (r.booking_for === 'On Behalf Of' && r.target_employee_id) {
+          setEditTargetLabel(`${r.target_employee_name || ''} (${r.target_employee_code})`);
+          api.get(`/employees/${r.target_employee_id}/profile`)
+            .then((p) => { if (!cancelled) setTargetProfile(p.data.profile); })
+            .catch(() => {});
+        }
+      })
+      .catch((err) => { if (!cancelled) setError(err.response?.data?.message || 'Failed to load this request.'); })
+      .finally(() => { if (!cancelled) setEditLoading(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId]);
+
   // Restore: ?draft=<id> (Continue Booking) from the server; otherwise
   // the unfinished form kept in this browser.
   useEffect(() => {
-    if (!localKey) return undefined;
+    if (!localKey || editId) return undefined;
     let cancelled = false;
     const apply = (saved, id, savedAt, note) => {
       if (cancelled) return;
@@ -694,7 +856,7 @@ const BookTravel = () => {
   const handleSubmit = async (isDraft = false) => {
     setError('');
 
-    if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !(savedAadhaar && useSavedAadhaar)) {
+    if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !(savedAadhaar && useSavedAadhaar) && !(editId && editAadhaarOnFile)) {
       setError('Aadhaar Card copy is mandatory for flight bookings (Trip & Booking Details).');
       return;
     }
@@ -759,21 +921,36 @@ const BookTravel = () => {
         <button className="btn btn-primary" onClick={() => navigate(`/requests/${result.requestId}`)} type="button">
           View Request
         </button>
-        <button
-          className="btn btn-outline-secondary ms-2"
-          onClick={() => { setResult(null); startNewBooking(); }}
-          type="button"
-        >
-          Book Another
-        </button>
+        {!editId && (
+          <button
+            className="btn btn-outline-secondary ms-2"
+            onClick={() => { setResult(null); startNewBooking(); }}
+            type="button"
+          >
+            Book Another
+          </button>
+        )}
       </div>
     );
   }
 
+  if (editLoading) {
+    return <div className="p-4 text-muted">Loading request...</div>;
+  }
+
   return (
     <div className="p-4">
-      <h2 className="fw-bold mb-1">Book Travel</h2>
-      <p className="text-muted mb-4">Car, Train, Domestic, and International Flight bookings — for yourself, on behalf of someone, a visitor, or a group.</p>
+      {editId ? (
+        <>
+          <h2 className="fw-bold mb-1">Edit Request #{editId}</h2>
+          <p className="text-muted mb-4">Change the details below and submit — the request goes for approval again from the first step.</p>
+        </>
+      ) : (
+        <>
+          <h2 className="fw-bold mb-1">Book Travel</h2>
+          <p className="text-muted mb-4">Car, Train, Domestic, and International Flight bookings — for yourself, on behalf of someone, a visitor, or a group.</p>
+        </>
+      )}
 
       <ul className="nav nav-pills mb-4">
         {stepLabels.map((label, index) => (
@@ -803,7 +980,7 @@ const BookTravel = () => {
         {step === 1 && (
           <div className="row g-3">
             <div className="col-12">
-              <label className="form-label d-block">Booking For</label>
+              <label className="form-label d-block">Booking For <span className="text-danger">*</span></label>
               <div className="d-flex gap-4">
                 {BOOKING_FOR_OPTIONS.map((option) => (
                   <div className="form-check" key={option}>
@@ -842,9 +1019,9 @@ const BookTravel = () => {
 
             {form.booking_for === 'On Behalf Of' && (
               <div className="col-12">
-                <label className="form-label">Select Employee</label>
+                <label className="form-label">Select Employee <span className="text-danger">*</span></label>
                 <div className="form-text mb-2">Only employees with the role MD or Business Head can be selected as the traveler for an on-behalf booking.</div>
-                <EmployeeTypeahead onSelect={handleEmployeeSelect} placeholder="Search MD / Business Head by name, code, or email..." />
+                <EmployeeTypeahead onSelect={handleEmployeeSelect} placeholder="Search MD / Business Head by name, code, or email..." initialLabel={editTargetLabel} />
                 {targetProfile && (
                   <div className="row g-3 mt-2">
                     <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={targetProfile.designation} disabled /></div>
@@ -910,11 +1087,11 @@ const BookTravel = () => {
               <div className="col-12">
                 <div className="row g-3">
                   <div className="col-md-4">
-                    <label className="form-label">Visitor Name</label>
+                    <label className="form-label">Visitor Name <span className="text-danger">*</span></label>
                     <input className="form-control" name="visitor_name" value={form.visitor_name} onChange={handleChange} required />
                   </div>
                   <div className="col-md-4">
-                    <label className="form-label">Mobile Number</label>
+                    <label className="form-label">Mobile Number <span className="text-danger">*</span></label>
                     <input className="form-control" name="visitor_mobile" value={form.visitor_mobile} onChange={handleChange} placeholder="10 digits" required />
                     {form.visitor_mobile && !/^\d{10}$/.test(form.visitor_mobile) && (
                       <div className="text-danger small">Must be exactly 10 digits.</div>
@@ -941,7 +1118,7 @@ const BookTravel = () => {
         {step === 2 && (
           <div className="row g-3">
             <div className="col-md-6">
-              <label className="form-label">Request Type</label>
+              <label className="form-label">Request Type <span className="text-danger">*</span></label>
               <select className="form-select" value={form.request_type} onChange={(e) => handleRequestTypeChange(e.target.value)}>
                 <option value="Car">Car</option>
                 <option value="Train">Train</option>
@@ -957,7 +1134,7 @@ const BookTravel = () => {
 
             {form.request_type !== 'Car' && (
               <div className="col-md-6">
-                <label className="form-label">Trip Type</label>
+                <label className="form-label">Trip Type <span className="text-danger">*</span></label>
                 <select className="form-select" value={form.trip_type} onChange={(e) => handleTripTypeChange(e.target.value)}>
                   <option value="One-way">One-way</option>
                   <option value="Round-trip">Round Trip</option>
@@ -1152,7 +1329,7 @@ const BookTravel = () => {
             <div className="col-md-6">
               {savedAadhaar && useSavedAadhaar ? (
                 <div className="border rounded p-2 bg-light">
-                  <label className="form-label d-block mb-1">Aadhaar Card</label>
+                  <label className="form-label d-block mb-1">Aadhaar Card <span className="text-danger">*</span></label>
                   <div className="d-flex justify-content-between align-items-center">
                     <div className="small text-muted">
                       Using saved document: <strong>{savedAadhaar.original_name || 'Aadhaar Card on file'}</strong>
@@ -1165,7 +1342,10 @@ const BookTravel = () => {
                 </div>
               ) : (
                 <>
-                  <FileDropzone label="Aadhaar Card (required for flights)" multiple={false} files={aadhaarFiles} onChange={setAadhaarFiles} required={!savedAadhaar} />
+                  <FileDropzone label="Aadhaar Card (required for flights)" multiple={false} files={aadhaarFiles} onChange={setAadhaarFiles} required={!(editId && editAadhaarOnFile)} />
+                  {editId && editAadhaarOnFile && aadhaarFiles.length === 0 && (
+                    <div className="form-text">An Aadhaar copy is already attached to this request — upload only to replace it.</div>
+                  )}
                   {savedAadhaar && (
                     <button type="button" className="btn btn-sm btn-link p-0 mt-1" onClick={() => { setUseSavedAadhaar(true); setAadhaarFiles([]); }}>
                       Use saved document instead
@@ -1257,7 +1437,7 @@ const BookTravel = () => {
                   <li><strong>Advance:</strong> {advanceRemarksText(form) || '—'}</li>
                 )}
                 {isInternational && !isGroup && <li><strong>Passport Number:</strong> {form.passport_remarks || '—'}</li>}
-                <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (savedAadhaar && useSavedAadhaar ? 'Saved document' : 'Missing')) : 'Not required for this booking type'}</li>
+                <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (savedAadhaar && useSavedAadhaar ? 'Saved document' : editId && editAadhaarOnFile ? 'Already attached' : 'Missing')) : 'Not required for this booking type'}</li>
                 <li><strong>Profit Center:</strong> {form.profit_center || '—'}</li>
                 {isInternational && form.special_requirement_amount && (
                   <li><strong>Special Requirement Amount:</strong> ₹{Number(form.special_requirement_amount).toLocaleString('en-IN')}</li>
@@ -1277,10 +1457,12 @@ const BookTravel = () => {
             )}
           </div>
           <div className="d-flex gap-2 align-items-start">
-            <button className="btn btn-outline-secondary" type="button" disabled={submitting || savingDraft} onClick={() => saveDraft()}
-              title="Save what you have entered so far — missing details can be filled in later">
-              {savingDraft ? 'Saving...' : 'Save as Draft'}
-            </button>
+            {!editId && (
+              <button className="btn btn-outline-secondary" type="button" disabled={submitting || savingDraft} onClick={() => saveDraft()}
+                title="Save what you have entered so far — missing details can be filled in later">
+                {savingDraft ? 'Saving...' : 'Save as Draft'}
+              </button>
+            )}
             {step < totalSteps ? (
               <div className="text-end">
                 <button className="btn btn-primary" type="button" onClick={goNext} disabled={step === 1 && !canGoNextFromStep1}>Next</button>
@@ -1288,7 +1470,7 @@ const BookTravel = () => {
               </div>
             ) : (
               <button className="btn btn-primary" type="button" disabled={submitting} onClick={() => handleSubmit(false)}>
-                {submitting ? 'Submitting...' : 'Submit Request'}
+                {submitting ? 'Submitting...' : editId ? 'Save & Resubmit' : 'Submit Request'}
               </button>
             )}
           </div>

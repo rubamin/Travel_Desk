@@ -17,7 +17,8 @@ const DEVIATION_TEXT = { InWorkflow: 'in approval workflow' };
  * `showPolicy` (Admin / HR upload page) adds the booking amount and,
  * for an amount above the policy limit, the deviation status + reason.
  */
-const TicketList = ({ tickets, requestId, onApprove, showPolicy = false }) => {
+// `onReplace` / `onDelete` (Admin / HR upload page, while bookings can still change): per-entry buttons.
+const TicketList = ({ tickets, requestId, onApprove, onReplace, onDelete, showPolicy = false }) => {
   if (!tickets || tickets.length === 0) {
     return <p className="text-muted mb-0">No tickets or documents available yet.</p>;
   }
@@ -56,6 +57,12 @@ const TicketList = ({ tickets, requestId, onApprove, showPolicy = false }) => {
                     )}
                     {onApprove && !t.hr_approved_at && (
                       <button className="btn btn-sm btn-outline-success" onClick={() => onApprove(t.ticket_id)} type="button">Approve</button>
+                    )}
+                    {onReplace && t.item_type && (
+                      <button className="btn btn-sm btn-outline-primary" onClick={() => onReplace(t)} type="button">Replace</button>
+                    )}
+                    {onDelete && (
+                      <button className="btn btn-sm btn-outline-danger" onClick={() => onDelete(t)} type="button">Delete</button>
                     )}
                   </div>
                 </div>

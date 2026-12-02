@@ -45,7 +45,7 @@ const CountryCityField = ({ name, value, onChange, label, required = false, colC
   return (
     <>
       <div className={colClass}>
-        <label className="form-label">{label} Country</label>
+        <label className="form-label">{label} Country{required && <> <span className="text-danger">*</span></>}</label>
         <input
           type="text"
           className="form-control"
@@ -58,7 +58,7 @@ const CountryCityField = ({ name, value, onChange, label, required = false, colC
         />
       </div>
       <div className={colClass}>
-        <label className="form-label">{label} City</label>
+        <label className="form-label">{label} City{required && <> <span className="text-danger">*</span></>}</label>
         <input
           type="text"
           className="form-control"

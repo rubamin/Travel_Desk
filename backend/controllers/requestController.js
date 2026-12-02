@@ -35,11 +35,24 @@ const TRAVEL_REQUEST_CTE = `
 // "Pending Manager" is shown as "Pending CMD" while the request waits on
 // the Chairman / CMD (designation in Employee Master: Chairman..., or CMD).
 // Only the label changes — the stored status stays 'Pending Manager'.
+// Otherwise the label follows the workflow STEP that is open now
+// (current_approval_level), not the person's role: a Business Head who
+// is also someone's Reporting Manager shows "Pending Manager" at the
+// Manager step, and "Pending Business Head" at the Business Head step
+// (including when Admin / HR sent the request to the Business Head).
 const CMD_DESIGNATION_SQL = (alias) => `(${alias}.designation LIKE 'Chairman%' OR UPPER(LTRIM(RTRIM(${alias}.designation))) = 'CMD')`;
 const STATUS_DISPLAY_SQL = `
     CASE WHEN tr.status = 'Pending Manager' AND EXISTS (
       SELECT 1 FROM tbl_employees cmd WHERE cmd.id = tr.approver_user_id AND ${CMD_DESIGNATION_SQL('cmd')}
-    ) THEN 'Pending CMD' END AS status_display`;
+    ) THEN 'Pending CMD'
+    WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'BusinessHead' THEN 'Pending Business Head'
+    WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'SpecificUser' THEN 'Pending Specific Approver'
+    -- Admin / HR only wrote remarks (no ticket file at all): everyone sees "Remarks Added".
+    WHEN tr.status = 'Ticket Uploaded'
+      AND EXISTS (SELECT 1 FROM tbl_tickets tk WHERE tk.request_id = tr.request_id AND tk.hr_remarks IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM tbl_tickets tk WHERE tk.request_id = tr.request_id AND (tk.file_path IS NOT NULL OR tk.original_name IS NOT NULL))
+      THEN 'Remarks Added'
+    END AS status_display`;
 
 const BASE_SELECT = `
   SELECT
@@ -181,8 +194,19 @@ function buildWhereClause({ role, scope }) {
     return '(tr.requester_code = @me OR tr.target_employee_code = @me)';
   }
 
-  if (scope === 'completed') {
-    return "tr.status IN ('Closed', 'Settled')";
+  // Completed trips, within what this user may see:
+  //   completed       - all of them (mine + my team's / mapped ones)
+  //   completed-mine  - my own trips
+  //   completed-team  - other users' trips I can see (e.g. my reportees')
+  if (scope === 'completed' || scope === 'completed-mine' || scope === 'completed-team') {
+    const done = "tr.status IN ('Closed', 'Settled')";
+    const mine = '(tr.requester_code = @me OR tr.target_employee_code = @me)';
+    if (scope === 'completed-mine') return `(${done} AND ${mine})`;
+    const visible = buildWhereClause({ role, scope: undefined });
+    // NULL-safe "not mine" (target_employee_code is NULL on most requests).
+    const notMine = "(COALESCE(tr.requester_code, '') <> @me AND COALESCE(tr.target_employee_code, '') <> @me)";
+    if (scope === 'completed-team') return `(${done} AND ${visible} AND ${notMine})`;
+    return `(${done} AND ${visible})`;
   }
 
   if (scope === 'pending') {
@@ -253,13 +277,13 @@ const REQUEST_FILTER_COLUMNS = {
 
 /**
  * GET /api/requests
- * Query params: scope (mine|pending|completed|omit for "all visible"),
+ * Query params: scope (mine|pending|completed|completed-mine|completed-team|omit for "all visible"),
  * search, status, page, pageSize.
  */
 const listRequests = async (req, res) => {
   try {
     const pool = await connectDB();    const { page, pageSize, offset } = parsePagination(req.query);
-    const scope = ['mine', 'pending', 'completed'].includes(req.query.scope) ? req.query.scope : undefined;
+    const scope = ['mine', 'pending', 'completed', 'completed-mine', 'completed-team'].includes(req.query.scope) ? req.query.scope : undefined;
     const { role, userId, employeeId } = req.user;
 
     const whereClause = buildWhereClause({ role, scope });
@@ -371,13 +395,15 @@ const getDashboardSummary = async (req, res) => {
     };
     const toMap = (rows, key) => Object.fromEntries(rows.map((r) => [r[key] || 'Other', r.c]));
 
-    const [mine, pending, visible, byMode, extra] = await Promise.all([
+    const [mine, pending, visible, byMode, extra, completedMine, completedTeam] = await Promise.all([
       run('mine', 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
       run('pending', 'COUNT(*) AS c'),
       run(undefined, 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
       run(undefined, "tr.derived_service_type AS mode, COUNT(*) AS c", "AND tr.status <> 'Draft' GROUP BY tr.derived_service_type"),
       run(undefined, `SUM(CASE WHEN tr.created_at >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1) AND tr.status <> 'Draft' THEN 1 ELSE 0 END) AS this_month,
-        SUM(CASE WHEN tr.policy_deviation = 1 AND tr.status NOT IN ('Draft', 'Rejected', 'Closed', 'Settled') THEN 1 ELSE 0 END) AS deviations`)
+        SUM(CASE WHEN tr.policy_deviation = 1 AND tr.status NOT IN ('Draft', 'Rejected', 'Closed', 'Settled') THEN 1 ELSE 0 END) AS deviations`),
+      run('completed-mine', 'COUNT(*) AS c'),
+      run('completed-team', 'COUNT(*) AS c')
     ]);
 
     let admin = null;
@@ -396,6 +422,8 @@ const getDashboardSummary = async (req, res) => {
       byMode: toMap(byMode, 'mode'),
       thisMonth: extra[0]?.this_month || 0,
       deviations: extra[0]?.deviations || 0,
+      completedMine: completedMine[0]?.c || 0,
+      completedTeam: completedTeam[0]?.c || 0,
       admin
     });
   } catch (error) {
@@ -469,8 +497,11 @@ const getRequestById = async (req, res) => {
       SELECT
         tr.*,
         req.employee_name AS requester_name, req.official_email AS requester_email,
-        tgt.employee_name AS target_employee_name,
+        tgt.employee_name AS target_employee_name, tgt.id AS target_employee_id,
         appr.employee_name AS approver_name, appr.role AS approver_role,
+        (SELECT TOP 1 ol.workflow_stage FROM tbl_approval_log ol
+          WHERE ol.request_id = tr.request_id AND ol.claim_id IS NULL AND ol.action = 'Pending'
+          ORDER BY ol.log_id ASC) AS open_step_stage,
         ${STATUS_DISPLAY_SQL}
       FROM tbl_travel_requests tr
       LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
@@ -575,10 +606,14 @@ const getRequestById = async (req, res) => {
     const formDraftFlag = await pool.request().input('id', sql.Int, id)
       .query('SELECT CASE WHEN draft_form IS NULL THEN 0 ELSE 1 END AS f FROM tbl_travel_requests WHERE request_id = @id');
     const isFormDraft = Boolean(formDraftFlag.recordset[0]?.f) && travelRequest.status === 'Draft';
+    // Edit (Book Travel form): an Aadhaar copy already attached need not be uploaded again.
+    const aadhaarOnFile = (await pool.request().input('id', sql.Int, id)
+      .query("SELECT COUNT(*) AS c FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'")).recordset[0]?.c > 0;
 
     return res.status(200).json({
       request: travelRequest,
       isFormDraft,
+      aadhaarOnFile,
       members,
       legs,
       hotels,
@@ -1264,6 +1299,18 @@ const createTravelRequest = async (req, res) => {
       const owned = await loadOwnedFormDraft(pool, draftId, requester_code);
       if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
     }
+    // Edit (Draft / Needs More Info) from the Book Travel form: the same
+    // request (same ID) is replaced with what was submitted and goes into
+    // the approval workflow again from step 1.
+    const editId = draftId ? null : (Number(payload.edit_id) || null);
+    let editedFrom = null;
+    if (editId) {
+      const owned = await loadOwnedEditableRequest(pool, editId, requester_code);
+      if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+      editedFrom = owned.travelRequest.status;
+      payload.isDraft = false;
+    }
+    const fillId = draftId || editId;
     // Resolve target_employee_code (On Behalf Of) and the approver
     // (the acted-upon employee's Reporting Manager, falling back to Business Head).
     let target_employee_code = null;
@@ -1336,7 +1383,12 @@ const createTravelRequest = async (req, res) => {
     if (!aadhaarFile && payload.use_saved_aadhaar && aadhaarRequired) {
       savedAadhaar = await getSavedDocumentForAttach(pool, approverEmployeeId, 'Aadhaar');
     }
-    if (aadhaarRequired && !payload.isDraft && !aadhaarFile && !savedAadhaar) {
+    let aadhaarOnFile = false;
+    if (editId && aadhaarRequired && !aadhaarFile && !savedAadhaar) {
+      aadhaarOnFile = (await pool.request().input('id', sql.Int, editId)
+        .query("SELECT COUNT(*) AS c FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'")).recordset[0]?.c > 0;
+    }
+    if (aadhaarRequired && !payload.isDraft && !aadhaarFile && !savedAadhaar && !aadhaarOnFile) {
       return res.status(400).json({
         message: 'Aadhaar Card copy is mandatory for flight bookings — upload one, or save one to your profile first.'
       });
@@ -1418,9 +1470,9 @@ const createTravelRequest = async (req, res) => {
       insertRequest.input('status', sql.NVarChar, initialStatus);
 
       let requestId;
-      if (draftId) {
-        // The draft's old rows (if any) are replaced by what was submitted.
-        insertRequest.input('draftId', sql.Int, draftId);
+      if (fillId) {
+        // The draft's / edited request's old rows are replaced by what was submitted.
+        insertRequest.input('draftId', sql.Int, fillId);
         await insertRequest.query(`
           DELETE FROM tbl_travel_request_journey WHERE request_id = @draftId;
           DELETE FROM tbl_travel_request_hotel WHERE request_id = @draftId;
@@ -1439,9 +1491,9 @@ const createTravelRequest = async (req, res) => {
             special_requirement = @special_requirement, special_requirement_amount = @special_requirement_amount, status = @status,
             trip_start_date = @trip_start_date, trip_end_date = @trip_end_date, car_required = @car_required,
             draft_form = NULL
-          WHERE request_id = @draftId AND status = 'Draft'
+          WHERE request_id = @draftId AND status IN ('Draft', 'Needs More Info')
         `);
-        requestId = draftId;
+        requestId = fillId;
       } else {
         const insertResult = await insertRequest.query(`
           INSERT INTO tbl_travel_requests (
@@ -1596,7 +1648,8 @@ const createTravelRequest = async (req, res) => {
       await writeAuditLog({
         requestId,
         userId: req.user.userId,
-        action: draftId && isDraft ? 'DraftSaved' : policyDeviation ? 'CreatedWithPolicyDeviation' : 'Created',
+        action: editId ? 'Updated' : draftId && isDraft ? 'DraftSaved' : policyDeviation ? 'CreatedWithPolicyDeviation' : 'Created',
+        oldValue: editId ? `status=${editedFrom}` : undefined,
         newValue: `status=${initialStatus}`
       });
 
@@ -1608,6 +1661,8 @@ const createTravelRequest = async (req, res) => {
       return res.status(201).json({
         message: isDraft
           ? 'Saved as draft.'
+          : editId
+            ? 'Travel request updated and submitted for approval again.'
           : policyDeviation
             ? 'Travel request submitted successfully. It is outside your travel policy, so it follows the policy deviation approval set for this request type.'
             : 'Travel request submitted successfully.',

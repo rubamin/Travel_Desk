@@ -8,7 +8,7 @@ import CarCityField from '../common/CarCityField';
 // Car / Train / Domestic Flight: searchable list of every city in India.
 const IndiaCityField = ({ label, name, value, onChange, required }) => (
   <div className="col-md-3">
-    <label className="form-label">{label}</label>
+    <label className="form-label">{label}{required && <> <span className="text-danger">*</span></>}</label>
     <CityPicker name={name} value={value} onChange={onChange} countryCode="IN" required={required} />
   </div>
 );
@@ -56,11 +56,11 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
           // Car: Vadodara / Halol / Nandesari quick picks, or search any other city.
           <>
             <div className="col-md-3">
-              <label className="form-label">From City</label>
+              <label className="form-label">From City <span className="text-danger">*</span></label>
               <CarCityField name="from_city" value={leg.from_city} onChange={handleChange} required />
             </div>
             <div className="col-md-3">
-              <label className="form-label">To City</label>
+              <label className="form-label">To City <span className="text-danger">*</span></label>
               <CarCityField name="to_city" value={leg.to_city} onChange={handleChange} required />
             </div>
           </>
@@ -74,11 +74,11 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
         {requestType === 'Car' && (
           <>
             <div className="col-md-6">
-              <label className="form-label">Pickup Address</label>
+              <label className="form-label">Pickup Address <span className="text-danger">*</span></label>
               <input className="form-control" name="pickup_address" value={leg.pickup_address} onChange={handleChange} required />
             </div>
             <div className="col-md-6">
-              <label className="form-label">Drop Address</label>
+              <label className="form-label">Drop Address <span className="text-danger">*</span></label>
               <input className="form-control" name="drop_address" value={leg.drop_address} onChange={handleChange} required />
             </div>
           </>
@@ -101,7 +101,7 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
             "Traveler Details" table instead, so they're hidden here. */}
         {!hideTravelerFields && (requestType === 'Flight-Domestic' || requestType === 'Flight-International') && (
           <div className="col-md-3">
-            <label className="form-label">Frequent Flyer Number</label>
+            <label className="form-label">Frequent Flyer Number <span className="text-danger">*</span></label>
             <input className="form-control" name="frequent_flyer_number" value={leg.frequent_flyer_number} onChange={handleChange} required />
           </div>
         )}
@@ -109,7 +109,7 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
         {!hideTravelerFields && requestType === 'Train' && (
           <>
             <div className="col-md-3">
-              <label className="form-label">Age</label>
+              <label className="form-label">Age <span className="text-danger">*</span></label>
               <input
                 type="number"
                 className="form-control"
@@ -122,7 +122,7 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
               {ageLocked && <div className="form-text">From Date of Birth on record.</div>}
             </div>
             <div className="col-md-3">
-              <label className="form-label">Booking Name (as per Aadhaar)</label>
+              <label className="form-label">Booking Name (as per Aadhaar) <span className="text-danger">*</span></label>
               <input className="form-control" name="booking_name_aadhaar" value={leg.booking_name_aadhaar} onChange={handleChange} required />
               <div className="form-text">Auto-filled from My Profile → Name as per Aadhaar.</div>
             </div>

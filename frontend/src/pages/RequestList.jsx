@@ -17,13 +17,16 @@ const SCOPES = [
   { key: 'all', label: 'All Visible to Me' },
   { key: 'mine', label: 'My Requests' },
   { key: 'pending', label: 'Pending My Action' },
-  { key: 'completed', label: 'Completed' }
+  { key: 'completed-mine', label: 'My Completed' },
+  // Approvers: their users' completed trips.
+  { key: 'completed-team', label: "Completed Users' Requests", roles: ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'] }
 ];
 
 const RequestList = () => {
   const { role } = useAuth();
   const [searchParams] = useSearchParams();
-  const [scope, setScope] = useState(searchParams.get('scope') || 'mine');
+  // Old links: ?scope=completed -> My Completed.
+  const [scope, setScope] = useState(searchParams.get('scope') === 'completed' ? 'completed-mine' : (searchParams.get('scope') || 'mine'));
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [status, setStatus] = useState(searchParams.get('status') || '');
   const [page, setPage] = useState(1);
@@ -80,7 +83,7 @@ const RequestList = () => {
       </div>
 
       <ul className="nav nav-pills mb-3">
-        {SCOPES.map((s) => (
+        {SCOPES.filter((s) => !s.roles || s.roles.includes(role)).map((s) => (
           <li className="nav-item" key={s.key}>
             <button
               className={`nav-link ${scope === s.key ? 'active' : ''}`}

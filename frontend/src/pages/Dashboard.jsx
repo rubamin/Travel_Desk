@@ -30,7 +30,9 @@ const MODE_LABELS = { Car: 'Car', Train: 'Train', 'Flight-Domestic': 'Flight (Do
 const TABS = [
   ['pending', 'Waiting on Me', 'Nothing is waiting on you right now.'],
   ['mine', 'My Requests', "You haven't created any travel requests yet."],
-  ['completed', 'Completed', 'No completed requests yet.']
+  ['completed-mine', 'My Completed', 'None of your trips is completed yet.'],
+  // Approvers (Reporting Manager, Business Head …): their users' completed trips.
+  ['completed-team', "Completed Users' Requests", "No completed requests of your users yet.", ACTION_ROLES]
 ];
 
 const Dashboard = () => {
@@ -38,7 +40,7 @@ const Dashboard = () => {
   const navigate = useNavigate();
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [tables, setTables] = useState({ mine: [], pending: [], completed: [] });
+  const [tables, setTables] = useState({ mine: [], pending: [], 'completed-mine': [], 'completed-team': [] });
   const [tab, setTab] = useState('mine');
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -48,13 +50,19 @@ const Dashboard = () => {
     setLoading(true);
     setError('');
     try {
-      const [mineRes, pendingRes, completedRes, summaryRes] = await Promise.all([
+      const [mineRes, pendingRes, completedMineRes, completedTeamRes, summaryRes] = await Promise.all([
         api.get('/requests', { params: { scope: 'mine', pageSize: 5 } }),
         api.get('/requests', { params: { scope: 'pending', pageSize: 5 } }),
-        api.get('/requests', { params: { scope: 'completed', pageSize: 5 } }),
+        api.get('/requests', { params: { scope: 'completed-mine', pageSize: 5 } }),
+        api.get('/requests', { params: { scope: 'completed-team', pageSize: 5 } }),
         api.get('/requests/summary').catch(() => ({ data: null }))
       ]);
-      setTables({ mine: mineRes.data.rows, pending: pendingRes.data.rows, completed: completedRes.data.rows });
+      setTables({
+        mine: mineRes.data.rows,
+        pending: pendingRes.data.rows,
+        'completed-mine': completedMineRes.data.rows,
+        'completed-team': completedTeamRes.data.rows
+      });
       setSummary(summaryRes.data);
       // Open on what needs action first.
       if (pendingRes.data.rows.length > 0) setTab('pending');
@@ -125,7 +133,10 @@ const Dashboard = () => {
         <StatCard icon={ICONS.FilePen} label="Drafts" value={v(mine.Draft || 0)} hint="Saved, not submitted yet" to={mineLink('Draft')} tone="neutral" />
         <StatCard icon={ICONS.Hourglass} label="In Approval" value={v(sumOf(mine, STATUS_GROUPS.inApproval))} hint="With Manager / Admin / HR" to={mineLink('Pending Manager')} tone="warning" />
         <StatCard icon={ICONS.Ticket} label="Tickets Ready" value={v(sumOf(mine, [...STATUS_GROUPS.ticket, ...STATUS_GROUPS.booking]))} hint="Approved / booked" to={mineLink('Ticket Uploaded')} tone="info" />
-        <StatCard icon={ICONS.CheckCircle2} label="Completed" value={v(sumOf(mine, STATUS_GROUPS.completed))} hint="Trips completed" to="/requests?scope=completed" tone="success" />
+        <StatCard icon={ICONS.CheckCircle2} label="My Completed" value={v(summary?.completedMine ?? sumOf(mine, STATUS_GROUPS.completed))} hint="My trips completed" to="/requests?scope=completed-mine" tone="success" />
+        {ACTION_ROLES.includes(role) && (
+          <StatCard icon={ICONS.Users} label="Completed Users' Requests" value={v(summary?.completedTeam ?? 0)} hint="My users' trips completed" to="/requests?scope=completed-team" tone="success" />
+        )}
         <StatCard icon={ICONS.XCircle} label="Rejected / Sent Back" value={v(sumOf(mine, [...STATUS_GROUPS.rejected, ...STATUS_GROUPS.sentBack]))} hint="Rejected or needs more info" to={mineLink('Rejected')} tone="danger" />
       </CardRow>
 
@@ -183,11 +194,14 @@ const Dashboard = () => {
       <div className="card border-0 shadow-sm mb-4">
         <div className="card-header bg-white border-0 pt-3 d-flex flex-wrap align-items-center gap-2">
           <ul className="nav nav-pills">
-            {TABS.map(([key, label]) => (
+            {TABS.filter(([, , , roles]) => !roles || roles.includes(role)).map(([key, label]) => (
               <li className="nav-item" key={key}>
                 <button type="button" className={`nav-link py-1 ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
                   {label}
-                  {tables[key].length > 0 && <span className={`badge ms-1 ${tab === key ? 'bg-light text-dark' : 'bg-secondary'}`}>{key === 'pending' && pendingForMe !== null ? pendingForMe : tables[key].length}</span>}
+                  {tables[key].length > 0 && <span className={`badge ms-1 ${tab === key ? 'bg-light text-dark' : 'bg-secondary'}`}>{key === 'pending' && pendingForMe !== null ? pendingForMe
+                    : key === 'completed-mine' && summary ? summary.completedMine
+                      : key === 'completed-team' && summary ? summary.completedTeam
+                        : tables[key].length}</span>}
                 </button>
               </li>
             ))}

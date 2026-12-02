@@ -46,11 +46,11 @@ const CarsAddOnForm = ({ cars, onChange, showCity = true }) => {
                 </div>
               )}
               <div className={showCity ? 'col-md-4' : 'col-md-6'}>
-                <label className="form-label">Pickup Address</label>
+                <label className="form-label">Pickup Address <span className="text-danger">*</span></label>
                 <input className="form-control" name="pickup_address" value={car.pickup_address} onChange={handleChange} required />
               </div>
               <div className={showCity ? 'col-md-4' : 'col-md-6'}>
-                <label className="form-label">Drop Address</label>
+                <label className="form-label">Drop Address <span className="text-danger">*</span></label>
                 <input className="form-control" name="drop_address" value={car.drop_address} onChange={handleChange} required />
               </div>
               <div className="col-md-6">

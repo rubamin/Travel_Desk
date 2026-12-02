@@ -19,7 +19,11 @@ import api from '../../services/api';
 const ApprovalDecisionPanel = ({
   requestId, stage, title, onDecided, budgetCheck, budgetAmount,
   // Admin / HR step: Approve stays disabled (with this reason) until their bookings are done.
-  approveBlockedReason = null, approveLabel = 'Approve', commentPlaceholder
+  approveBlockedReason = null, approveLabel = 'Approve', commentPlaceholder,
+  // `escalation`: the request was escalated / sent to this Business Head —
+  // only "Approve Escalation" or "Reject" (Reject stops the request).
+  // `allowEscalate`: show "Escalate to Business Head" (never for a Business Head).
+  escalation = false, allowEscalate = true
 }) => {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -95,13 +99,13 @@ const ApprovalDecisionPanel = ({
             onClick={() => decide('Approved')}
             type="button"
           >
-            {approveLabel}
+            {escalation ? 'Approve Escalation' : approveLabel}
           </button>
-          {stage !== 'BH' && (
+          {stage !== 'BH' && !escalation && (
             <button className="btn btn-outline-warning" disabled={busy} onClick={() => decide('NeedsMoreInfo')} type="button">Needs More Info</button>
           )}
           <button className="btn btn-outline-danger" disabled={busy} onClick={() => decide('Rejected')} type="button">Reject</button>
-          {stage === 'Manager' && (
+          {stage === 'Manager' && !escalation && allowEscalate && (
             <button className="btn btn-outline-info" disabled={busy} onClick={() => decide('Escalated')} type="button">Escalate to Business Head</button>
           )}
         </div>

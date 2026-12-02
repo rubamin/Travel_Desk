@@ -88,7 +88,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
             {member.member_type === 'Employee' ? (
               member.employee_id ? (
                 <div className="col-md-8">
-                  <label className="form-label">Employee</label>
+                  <label className="form-label">Employee <span className="text-danger">*</span></label>
                   <div className="d-flex align-items-center gap-2">
                     <input
                       className="form-control"
@@ -107,7 +107,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
                 </div>
               ) : (
                 <div className="col-md-8">
-                  <label className="form-label">Employee</label>
+                  <label className="form-label">Employee <span className="text-danger">*</span></label>
                   <EmployeeTypeahead
                     purpose="traveler"
                     excludeIds={pickedEmployeeIds}
@@ -129,7 +129,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
             ) : (
               <>
                 <div className="col-md-4">
-                  <label className="form-label">Visitor Name</label>
+                  <label className="form-label">Visitor Name <span className="text-danger">*</span></label>
                   <input
                     className="form-control"
                     value={member.member_name}
@@ -138,7 +138,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
                   />
                 </div>
                 <div className="col-md-4">
-                  <label className="form-label">Mobile Number</label>
+                  <label className="form-label">Mobile Number <span className="text-danger">*</span></label>
                   <input
                     className="form-control"
                     value={member.mobile_number}
