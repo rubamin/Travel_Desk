@@ -5,7 +5,7 @@ const {
   verifyVendorToken,
   SCOPE
 } = require('../utils/jwt');
-const { resolveHRAdminsForRequest } = require('../utils/hrRouting');
+const { notifyServiceTeams } = require('../utils/hrRouting');
 const { notify, notifyVendorEmail } = require('../utils/notificationService');
 const { writeAuditLog } = require('../utils/auditLog');
 const { writeTicketFileToDisk } = require('../utils/ticketFiles');
@@ -352,15 +352,9 @@ const submitQuotation = async (req, res) => {
     // service slice(s) — a vendor submission is exactly the kind of
     // event they need to act on next.
     try {
-      const resolution = await resolveHRAdminsForRequest(requestId);
-      const notifiedUserIds = new Set();
-      for (const service of resolution.services) {
-        if (!service.assignedHRAdminUserId || notifiedUserIds.has(service.assignedHRAdminUserId)) continue;
-        notifiedUserIds.add(service.assignedHRAdminUserId);
-        const message = `Vendor ${vendorCode} submitted a ${service || ''} quotation for Request #${requestId}.`.replace('  ', ' ');
-        // eslint-disable-next-line no-await-in-loop
-        await notify(service.assignedHRAdminUserId, requestId, message);
-      }
+      // Every Responsible Person of the mapping(s); CC users are copied.
+      const message = `Vendor ${vendorCode} submitted a ${service || ''} quotation for Request #${requestId}.`.replace('  ', ' ');
+      await notifyServiceTeams(requestId, message);
     } catch (notifyError) {
       console.error('Failed to notify HR Admin of vendor submission (non-fatal):', notifyError);
     }
@@ -440,14 +434,7 @@ const uploadTicketByVendor = async (req, res) => {
     await writeAuditLog({ requestId: Number(requestId), action: 'TicketUploaded', newValue: `ticketId=${insertResult.recordset[0].ticket_id} (by vendor)` });
 
     try {
-      const resolution = await resolveHRAdminsForRequest(requestId);
-      const notified = new Set();
-      for (const service of resolution.services) {
-        if (!service.assignedHRAdminUserId || notified.has(service.assignedHRAdminUserId)) continue;
-        notified.add(service.assignedHRAdminUserId);
-        // eslint-disable-next-line no-await-in-loop
-        await notify(service.assignedHRAdminUserId, requestId, `Vendor uploaded a ticket for request #${requestId} — review and approve it.`);
-      }
+      await notifyServiceTeams(requestId, `Vendor uploaded a ticket for request #${requestId} — review and approve it.`);
     } catch (notifyError) {
       console.error('Failed to notify HR Admin of vendor ticket upload (non-fatal):', notifyError);
     }

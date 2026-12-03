@@ -183,9 +183,64 @@ async function getRequestHotelStays(pool, traveler) {
  * cap is multiplied by the traveler count.
  * @returns {Promise<{cap: number|null, basis: string, notEligible?: boolean}>}
  */
+/**
+ * Group Booking: every employee traveler is checked against THEIR OWN
+ * grade's policy, visitors against the lead traveler's. The group cap is
+ * the sum; any employee not eligible makes the group "not eligible".
+ */
+async function computeGroupCap(pool, traveler, service) {
+  let members = [];
+  try {
+    members = (await pool.request().input('id', sql.Int, traveler.request_id).query(`
+      SELECT m.member_type, m.member_name, e.grade, e.designation, e.employee_name
+      FROM tbl_travel_request_members m
+      LEFT JOIN tbl_employees e ON e.id = m.employee_id
+      WHERE m.request_id = @id
+    `)).recordset;
+  } catch (error) {
+    if (error.number !== 208) throw error;
+  }
+  const people = [
+    { name: traveler.employee_name, grade: traveler.grade, designation: traveler.designation },
+    ...members.map((m) => (m.member_type === 'Employee' && m.grade
+      ? { name: m.employee_name || m.member_name, grade: m.grade, designation: m.designation }
+      : { name: `${m.member_name} (visitor)`, grade: traveler.grade, designation: traveler.designation }))
+  ];
+
+  let requestType = service;
+  if (service === 'Flight') requestType = traveler.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic';
+  const stays = service === 'Hotel' ? await getRequestHotelStays(pool, traveler) : [];
+
+  let total = 0;
+  const parts = [];
+  const notEligible = [];
+  for (const person of people) {
+    if (service === 'Hotel') {
+      // eslint-disable-next-line no-await-in-loop
+      const hotel = await computeHotelCap(pool, { ...traveler, grade: person.grade, designation: person.designation }, stays);
+      if (hotel.cap === null) return { cap: null, basis: `${person.name}: ${hotel.basis}` };
+      total += hotel.cap;
+      parts.push(`${person.name} ${rupees(hotel.cap)}`);
+    } else {
+      // eslint-disable-next-line no-await-in-loop
+      const policy = await getTravelPolicyCap(pool, person, requestType);
+      if (!policy) return { cap: null, basis: `${person.name}: no travel policy configured for ${requestType}.` };
+      if (!policy.isEligible) { notEligible.push(`${person.name} (${policy.policyGrade})`); continue; }
+      if (policy.maxAmount === null) return { cap: null, basis: `${person.name}: no max amount set for ${policy.policyGrade} / ${requestType}.` };
+      total += policy.maxAmount;
+      parts.push(`${person.name} ${rupees(policy.maxAmount)}`);
+    }
+  }
+  if (notEligible.length) {
+    return { cap: total, notEligible: true, basis: `Not eligible for ${requestType}: ${notEligible.join(', ')}.${parts.length ? ` Others: ${parts.join(' + ')}` : ''}` };
+  }
+  return { cap: total, basis: `Group (each traveler's own grade): ${parts.join(' + ')}` };
+}
+
 async function computeQuoteCap(pool, requestId, service) {
   const traveler = await getRequestTraveler(pool, requestId);
   if (!traveler) return { cap: null, basis: 'Request not found.' };
+  if (traveler.booking_for === 'Group' && traveler.grade) return computeGroupCap(pool, traveler, service);
   if (traveler.booking_for === 'Visitor' || !traveler.grade) {
     return { cap: null, basis: 'Visitor booking — no employee grade to check against.' };
   }

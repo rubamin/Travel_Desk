@@ -57,10 +57,10 @@ function attachSocketServer(socketIoInstance) {
  *   call after commit for the realtime push, same pattern already
  *   used for the Email side (see requestController.js:
  *   createTravelRequest).
- * @param {{template: string, vars: Object}} [email] - send this e-mail
+ * @param {{template?: string, vars?: Object, cc?: string[]}} [email] - send this e-mail
  *   template instead of the general "Travel request notification" (the
  *   reminders use their own). name / message / requestId / requestUrl
- *   are filled in automatically.
+ *   are filled in automatically. `cc`: addresses copied on the e-mail.
  */
 async function notify(userId, requestId, message, channels = ['InApp', 'Email'], tx = null, email = null) {
   if (!userId || !message) return;
@@ -134,8 +134,12 @@ async function notify(userId, requestId, message, channels = ['InApp', 'Email'],
         // this one call site — see the module comment above. Its text is
         // the "Travel request notification" template the Main Admin can
         // edit (Email Templates); {{message}} is the event line.
+        // email.cc: CC users of the Admin / HR mapping (hrRouting.notifyServiceTeams).
+        const cc = [...new Set([].concat(email?.cc || []).filter(Boolean))]
+          .filter((address) => address.toLowerCase() !== String(profile.official_email).toLowerCase());
         await sendTemplatedEmail(email?.template || 'workflow_notification', {
           to: profile.official_email,
+          cc: cc.length ? cc : undefined,
           vars: {
             name: profile.employee_name,
             message,

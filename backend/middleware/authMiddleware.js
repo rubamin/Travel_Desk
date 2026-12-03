@@ -92,6 +92,19 @@ function authorize(...allowedRoles) {
  * Use on any route a vendor calls after their link has been verified
  * (e.g. submitting a quotation or uploading a ticket).
  */
+/**
+ * Blocks the Main Admin from raising travel requests / drafts / expense
+ * claims — it only organises the system (utils/rbac.js REQUEST_ROLES).
+ */
+function requireRequestRole(req, res, next) {
+  // eslint-disable-next-line global-require
+  const { canRaiseRequests } = require('../utils/rbac');
+  if (!req.user || !canRaiseRequests(req.user.role)) {
+    return res.status(403).json({ message: 'The Main Admin only manages the system and cannot raise travel requests or claims.' });
+  }
+  return next();
+}
+
 function authenticateVendorSession(req, res, next) {
   const token = extractBearerToken(req);
 
@@ -141,6 +154,7 @@ module.exports = {
   authenticate,
   authenticatePasswordRoute,
   authorize,
+  requireRequestRole,
   authenticateVendorSession,
   requireVendorSessionMatchesRequestId
 };

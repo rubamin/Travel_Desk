@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/requests/StatusBadge';
 import { modeText, routeText } from '../utils/requestRoute';
+import { formatDate, formatTime, formatDateTime } from '../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
 import TableFooter from '../components/common/TableFooter';
 import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
@@ -60,7 +61,8 @@ const ApprovalInbox = () => {
     request_id: (r) => `#${r.request_id}`,
     employee: (r) => `${r.requester_name || ''} ${r.requester_code || ''}`,
     trip: (r) => `${modeText(r)} ${r.trip_type || ''}`,
-    route: routeText,
+    route: (r) => `${routeText(r)} ${r.travel_purpose || ''}`,
+    created_on: (r) => formatDateTime(r.created_at, ''),
     status: (r) => r.status,
     policy: (r) => [r.policy_deviation && 'Deviation', r.booking_deviation_status && 'Booking Above Policy', r.is_over_budget && 'High Budget'].filter(Boolean).join(' ') || 'None'
   }, ['status']);
@@ -115,12 +117,13 @@ const ApprovalInbox = () => {
                 <th>Employee</th>
                 <th>Trip</th>
                 <th>Route</th>
+                <th>Created On</th>
                 <th>Status</th>
                 <th>Policy</th>
                 <th className="text-end">Action</th>
               </tr>
               <FilterRow
-                columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'trip' }, { key: 'route' },
+                columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'trip' }, { key: 'route' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' },
                   { key: 'status', options: REQUEST_STATUSES.map((s) => ({ value: s, label: statusLabel(s) })) },
                   { key: 'policy', placeholder: 'Deviation…' }, null]}
                 {...cf.rowProps}
@@ -129,11 +132,11 @@ const ApprovalInbox = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="8" className="text-center py-5 text-muted">Loading pending requests...</td>
+                  <td colSpan="9" className="text-center py-5 text-muted">Loading pending requests...</td>
                 </tr>
               ) : filteredRequests.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="text-center py-5 text-muted">No pending requests found.</td>
+                  <td colSpan="9" className="text-center py-5 text-muted">No pending requests found.</td>
                 </tr>
               ) : (
                 filteredRequests.map((request, index) => (
@@ -145,7 +148,18 @@ const ApprovalInbox = () => {
                       <div className="text-muted small">{request.requester_code}</div>
                     </td>
                     <td>{modeText(request)}{request.trip_type ? ` · ${request.trip_type}` : ''}</td>
-                    <td>{routeText(request)}</td>
+                    <td>
+                      {routeText(request)}
+                      {request.travel_purpose && (
+                        <div className="text-muted small text-truncate" style={{ maxWidth: 260 }} title={request.travel_purpose}>
+                          Purpose: {request.travel_purpose}
+                        </div>
+                      )}
+                    </td>
+                    <td className="text-nowrap">
+                      {formatDate(request.created_at)}
+                      {request.created_at && <div className="text-muted small">{formatTime(request.created_at)}</div>}
+                    </td>
                     <td><StatusBadge status={request.status} label={request.status_display} /></td>
                     <td>
                       {request.policy_deviation

@@ -1,5 +1,5 @@
 const { sql } = require('../config/db');
-const { resolveHRAdminsForRequest } = require('./hrRouting');
+const { resolveHRAdminsForRequest, isResponsibleFor } = require('./hrRouting');
 const { ROLES } = require('./rbac');
 const { getBookingItems, servicePolicyStatus, quoteServiceOf } = require('./bookingItems');
 
@@ -144,7 +144,9 @@ async function getHrStepStatus(pool, requestId, user = null) {
       quoteService,
       hrUserId: svc.assignedHRAdminUserId,
       hrName: svc.assignedHRAdminName,
-      mine: Boolean(user) && (isMainAdmin || svc.assignedHRAdminUserId === user.userId),
+      // Every Responsible Person of the mapping (primary first) may book / approve it.
+      hrNames: svc.responsibleNames && svc.responsibleNames.length ? svc.responsibleNames : (svc.assignedHRAdminName ? [svc.assignedHRAdminName] : []),
+      mine: Boolean(user) && (isMainAdmin || isResponsibleFor(svc, user.userId)),
       items: itemRows,
       quoteFinalized: policy.quoteFinalized,
       quoteAmount: policy.quoteFinalized ? policy.quoteAmount : null,

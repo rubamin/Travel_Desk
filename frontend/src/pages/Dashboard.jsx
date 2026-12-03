@@ -9,6 +9,7 @@ import RoleDashboardWidgets from '../components/dashboard/RoleDashboardWidgets';
 import { BarReport, CardRow, ICONS, STATUS_GROUPS, StatCard, statusRows, sumOf, totalOf } from '../components/dashboard/DashboardCards';
 import { REQUEST_STATUSES } from '../utils/requestStatus';
 import { formatDate } from '../utils/dateFormat';
+import { APPROVER_ROLES, TEAM_VIEW_ROLES, canRaiseRequests, roleLabel } from '../utils/rbac';
 
 const ADMIN_CARDS = [
   { title: 'Employee Master', path: '/admin/employees', description: 'Manage the employee directory.', roles: ['MainAdmin'] },
@@ -20,9 +21,8 @@ const ADMIN_CARDS = [
   { title: 'Hotel Budget Policy', path: '/admin/hotel-budget-policy', description: 'Set max hotel spend by grade and city tier.', roles: ['MainAdmin'] }
 ];
 
-const ROLE_LABELS = { MainAdmin: 'Main Admin', HRAdmin: 'Admin / HR', BusinessHead: 'Business Head', Manager: 'Manager', Finance: 'Finance', Employee: 'Employee' };
 // Roles that approve or book other people's requests.
-const ACTION_ROLES = ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'];
+const ACTION_ROLES = APPROVER_ROLES;
 // Roles whose Requests page shows more than their own trips.
 const ORG_ROLES = { MainAdmin: 'All Requests (Organisation)', HRAdmin: 'Requests Mapped to Me', BusinessHead: 'Requests I Can See' };
 const MODE_LABELS = { Car: 'Car', Train: 'Train', 'Flight-Domestic': 'Flight (Domestic)', 'Flight-International': 'Flight (International)' };
@@ -32,7 +32,7 @@ const TABS = [
   ['mine', 'My Requests', "You haven't created any travel requests yet."],
   ['completed-mine', 'My Completed', 'None of your trips is completed yet.'],
   // Approvers (Reporting Manager, Business Head …): their users' completed trips.
-  ['completed-team', "Completed Users' Requests", "No completed requests of your users yet.", ACTION_ROLES]
+  ['completed-team', "Completed Users' Requests", "No completed requests of your users yet.", TEAM_VIEW_ROLES]
 ];
 
 const Dashboard = () => {
@@ -41,7 +41,9 @@ const Dashboard = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [tables, setTables] = useState({ mine: [], pending: [], 'completed-mine': [], 'completed-team': [] });
-  const [tab, setTab] = useState('mine');
+  // Main Admin has no trips of its own: open on what waits on it.
+  const ownTrips = canRaiseRequests(role);
+  const [tab, setTab] = useState(ownTrips ? 'mine' : 'pending');
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -97,7 +99,7 @@ const Dashboard = () => {
           <h2 className="fw-bold mb-1">Dashboard</h2>
           <p className="text-muted mb-0">
             Welcome back, <span className="fw-semibold text-body">{user?.employeeName || user?.employeeId || 'there'}</span>
-            <span className="badge rounded-pill bg-light text-dark border ms-2">{ROLE_LABELS[role] || role}</span>
+            <span className="badge rounded-pill bg-light text-dark border ms-2">{roleLabel(role)}</span>
             <span className="ms-2 small">{formatDate(new Date())}</span>
           </p>
         </div>
@@ -114,16 +116,19 @@ const Dashboard = () => {
               />
             </div>
           </form>
-          <Link to="/travel-request" className="btn btn-primary d-flex align-items-center">
-            <Plane size={18} className="me-2" /> Book Travel
-          </Link>
+          {ownTrips && (
+            <Link to="/travel-request" className="btn btn-primary d-flex align-items-center">
+              <Plane size={18} className="me-2" /> Book Travel
+            </Link>
+          )}
         </div>
       </div>
 
       {error && <div className="alert alert-danger">{error}</div>}
       {loading && !summary && <div className="text-muted small mb-3">Loading dashboard...</div>}
 
-      {/* Count cards: own trips — every role */}
+      {/* Count cards: own trips — every role except Main Admin */}
+      {ownTrips && (
       <CardRow title="My Travel">
         {(ACTION_ROLES.includes(role) || (pendingForMe || 0) > 0) && (
           <StatCard icon={ICONS.Inbox} label="Waiting on Me" value={pendingForMe} hint="Needs your approval / action"
@@ -134,11 +139,12 @@ const Dashboard = () => {
         <StatCard icon={ICONS.Hourglass} label="In Approval" value={v(sumOf(mine, STATUS_GROUPS.inApproval))} hint="With Manager / Admin / HR" to={mineLink('Pending Manager')} tone="warning" />
         <StatCard icon={ICONS.Ticket} label="Tickets Ready" value={v(sumOf(mine, [...STATUS_GROUPS.ticket, ...STATUS_GROUPS.booking]))} hint="Approved / booked" to={mineLink('Ticket Uploaded')} tone="info" />
         <StatCard icon={ICONS.CheckCircle2} label="My Completed" value={v(summary?.completedMine ?? sumOf(mine, STATUS_GROUPS.completed))} hint="My trips completed" to="/requests?scope=completed-mine" tone="success" />
-        {ACTION_ROLES.includes(role) && (
+        {TEAM_VIEW_ROLES.includes(role) && (
           <StatCard icon={ICONS.Users} label="Completed Users' Requests" value={v(summary?.completedTeam ?? 0)} hint="My users' trips completed" to="/requests?scope=completed-team" tone="success" />
         )}
         <StatCard icon={ICONS.XCircle} label="Rejected / Sent Back" value={v(sumOf(mine, [...STATUS_GROUPS.rejected, ...STATUS_GROUPS.sentBack]))} hint="Rejected or needs more info" to={mineLink('Rejected')} tone="danger" />
       </CardRow>
+      )}
 
       {/* Count cards: what this role oversees */}
       {orgTitle && (
@@ -194,7 +200,7 @@ const Dashboard = () => {
       <div className="card border-0 shadow-sm mb-4">
         <div className="card-header bg-white border-0 pt-3 d-flex flex-wrap align-items-center gap-2">
           <ul className="nav nav-pills">
-            {TABS.filter(([, , , roles]) => !roles || roles.includes(role)).map(([key, label]) => (
+            {TABS.filter(([key, , , roles]) => (!roles || roles.includes(role)) && (ownTrips || !['mine', 'completed-mine'].includes(key))).map(([key, label]) => (
               <li className="nav-item" key={key}>
                 <button type="button" className={`nav-link py-1 ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
                   {label}

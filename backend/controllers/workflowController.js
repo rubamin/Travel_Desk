@@ -15,6 +15,7 @@ const {
   MAX_STEPS
 } = require('../utils/approvalWorkflow');
 const { assignableRoles, ROLE_LABELS } = require('../utils/rbac');
+const { getRequestTypeSettings, saveRequestTypeSetting } = require('../utils/requestTypeSettings');
 
 const idList = (value, max = 20) => String(value || '')
   .split(',')
@@ -35,7 +36,8 @@ const listWorkflows = async (req, res) => {
       workflows,
       users: await workflowUserNames(pool, workflows),
       requestTypes: REQUEST_TYPES,
-      roles: WORKFLOW_ROLES.map((code) => ({ code, label: WORKFLOW_ROLE_LABELS[code] }))
+      roles: WORKFLOW_ROLES.map((code) => ({ code, label: WORKFLOW_ROLE_LABELS[code] })),
+      settings: await getRequestTypeSettings(pool)
     });
   } catch (error) {
     console.error('Failed to load approval workflows:', error);
@@ -100,7 +102,8 @@ const previewForBooking = async (req, res) => {
       requesterUserId: req.user.userId,
       bookingFor: req.query.bookingFor || 'Self',
       memberEmployeeIds: idList(req.query.memberIds),
-      selectedBusinessHeadId: Number(req.query.businessHeadId) || null
+      selectedBusinessHeadId: Number(req.query.businessHeadId) || null,
+      hotelRequired: req.query.hotelRequired === 'true' || req.query.hotelRequired === '1'
     });
     return res.status(200).json(preview);
   } catch (error) {
@@ -225,7 +228,32 @@ const deleteRule = async (req, res) => {
   }
 };
 
+/**
+ * PUT /api/workflows/settings  Body: { requestType, quotationsEnabled }
+ * Per request type: is the vendor quotation option used at all?
+ */
+const updateSettings = async (req, res) => {
+  const { requestType, quotationsEnabled } = req.body || {};
+  if (!REQUEST_TYPES.includes(requestType)) return res.status(400).json({ message: 'Unknown request type.' });
+  try {
+    const pool = await connectDB();
+    await saveRequestTypeSetting(pool, requestType, { quotationsEnabled: Boolean(quotationsEnabled) }, req.user.userId);
+    await writeAuditLog({
+      userId: req.user.userId, action: 'RequestTypeSettingUpdated', newValue: `${requestType}: quotations=${Boolean(quotationsEnabled)}`
+    }).catch(() => {});
+    return res.json({
+      message: `Vendor quotations ${quotationsEnabled ? 'switched ON' : 'switched OFF'} for ${requestType}.`,
+      settings: await getRequestTypeSettings(pool)
+    });
+  } catch (error) {
+    if (error.number === 208) return res.status(500).json({ message: 'Run database/scripts/043_dedicated_workflows_travel_options.sql first.' });
+    console.error('Failed to save request type setting:', error);
+    return res.status(500).json({ message: 'Server error while saving the setting.' });
+  }
+};
+
 module.exports = {
+  updateSettings,
   listWorkflows, updateWorkflows, previewForBooking, businessHeadsForGroup,
   listRules, createRule, updateRule, setRuleActive, deleteRule
 };

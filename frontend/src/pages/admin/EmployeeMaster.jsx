@@ -31,7 +31,7 @@ const emptyForm = {
 // their travel requests and expense claims (Business Head if none).
 // Finance is hidden while the expense module is off (an employee who
 // already has it keeps it: their own role is always offered).
-const ROLES = ['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', ...(EXPENSE_MODULE_ENABLED ? ['Finance'] : [])];
+const ROLES = ['Employee', 'Manager', 'BusinessHead', 'CMD', 'HRAdmin', 'MainAdmin', ...(EXPENSE_MODULE_ENABLED ? ['Finance'] : [])];
 
 
 const EmployeeMaster = () => {
@@ -337,7 +337,7 @@ const EmployeeMaster = () => {
                   .filter((e) => e.id !== editingId)
                   .map((e) => (
                     <option key={e.id} value={e.id}>
-                      {userOptionLabel(e)}{!['Manager', 'BusinessHead', 'MainAdmin'].includes(e.role) ? ` (${roleLabel(e.role)})` : ''}
+                      {userOptionLabel(e)}{!['Manager', 'BusinessHead', 'CMD'].includes(e.role) ? ` (${roleLabel(e.role)})` : ''}
                     </option>
                   ))}
               </select>

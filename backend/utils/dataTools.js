@@ -65,8 +65,8 @@ const MODULES = [
   {
     key: 'mapping',
     name: 'Admin / HR mapping',
-    description: 'Admin / HR (and Finance) service mapping and alternates.',
-    tables: ['tbl_hr_admin_service_mapping', 'tbl_mapping_delegation']
+    description: 'Admin / HR (and Finance) service mapping, its responsible persons / CC users, and alternates.',
+    tables: ['tbl_hr_admin_service_mapping', 'tbl_hr_mapping_users', 'tbl_hr_mapping_cc', 'tbl_mapping_delegation']
   },
   {
     key: 'policies',

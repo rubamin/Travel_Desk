@@ -12,7 +12,7 @@ const TONE_DOT = {
 };
 
 const ACTION_TONE = { Approved: 'success', Rejected: 'danger', NeedsMoreInfo: 'warning', Escalated: 'info', Submitted: 'info', Skipped: 'neutral' };
-const LEVEL_NAMES = { BusinessHead: 'Business Head', HR: 'Admin / HR', HRAdmin: 'Admin / HR', Manager: 'Reporting Manager', Finance: 'Finance', TravelHead: 'Travel Head', SpecificUser: 'Specific Approver', MainAdmin: 'Main Admin' };
+const LEVEL_NAMES = { BusinessHead: 'Business Head', HR: 'Admin / HR', HRAdmin: 'Admin / HR', Manager: 'Reporting Manager', Finance: 'Finance', TravelHead: 'Travel Head', SpecificUser: 'Specific Approver', MainAdmin: 'Main Admin', HROptions: 'Admin / HR - Travel Options', CMD: 'CMD' };
 const ACTION_TEXT = { Approved: 'approved', Rejected: 'rejected', NeedsMoreInfo: 'asked for more information', Escalated: 'escalated', Skipped: 'skipped', Pending: 'pending' };
 
 /**

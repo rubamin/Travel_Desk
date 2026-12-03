@@ -1,7 +1,8 @@
-const { resolveHRAdminsForRequest } = require('./hrRouting');
+const { resolveHRAdminsForRequest, isResponsibleFor, isCcFor } = require('./hrRouting');
 const { ROLES } = require('./rbac');
 const { sql, connectDB } = require('../config/db');
 const { mappedToMeSql } = require('./mappingDelegation');
+const { mappingPeopleReadyCached, GROUP_MAPPING_TYPE } = require('./mappingMembers');
 
 /**
  * MainAdmin can act on any request. An HRAdmin may only act on a
@@ -16,7 +17,18 @@ async function assertHRAdminHandlesRequest(user, requestId) {
   if (user.role !== ROLES.HR_ADMIN) return false;
 
   const resolution = await resolveHRAdminsForRequest(requestId);
-  return resolution.services.some((s) => s.assignedHRAdminUserId === user.userId);
+  // Any Responsible Person of the mapping (primary or other, or their alternate in force).
+  return resolution.services.some((s) => isResponsibleFor(s, user.userId));
+}
+
+/**
+ * CC user of a mapping this request is routed through (database/scripts/044):
+ * may VIEW the request, never act on it.
+ */
+async function isMappingCcUser(user, requestId) {
+  if (!user || !user.userId) return false;
+  const resolution = await resolveHRAdminsForRequest(requestId);
+  return resolution.services.some((s) => isCcFor(s, user.userId));
 }
 
 /**
@@ -28,6 +40,8 @@ async function assertHRAdminHandlesRequest(user, requestId) {
  */
 async function assertCanViewQuotations(user, requestId) {
   if (await assertHRAdminHandlesRequest(user, requestId)) return true;
+  // CC users of the mapping: read-only.
+  if (await isMappingCcUser(user, requestId)) return true;
 
   // The traveler's Business Head views quotations to decide on a
   // policy-cap deviation (hrVendorController.js: quotationBhDecision).
@@ -93,7 +107,21 @@ async function getHandledServices(user, requestId) {
   if (user.role === ROLES.MAIN_ADMIN) return null;
   if (user.role !== ROLES.HR_ADMIN) return [];
   const resolution = await resolveHRAdminsForRequest(requestId);
-  return resolution.services.filter((s) => s.assignedHRAdminUserId === user.userId).map((s) => s.serviceType);
+  return resolution.services.filter((s) => isResponsibleFor(s, user.userId)).map((s) => s.serviceType);
+}
+
+/**
+ * VIEW scope (never action rights): the services this user handles plus
+ * those whose mapping has them as a CC user. MainAdmin -> null (= all).
+ * Use for masking the request detail; keep getHandledServices for
+ * anything that books / approves / uploads.
+ */
+async function getViewableServices(user, requestId) {
+  if (user.role === ROLES.MAIN_ADMIN) return null;
+  const resolution = await resolveHRAdminsForRequest(requestId);
+  return resolution.services
+    .filter((s) => (user.role === ROLES.HR_ADMIN && isResponsibleFor(s, user.userId)) || isCcFor(s, user.userId))
+    .map((s) => s.serviceType);
 }
 
 const handles = (services, serviceType) => services === null || services.includes(serviceType);
@@ -114,33 +142,86 @@ const HR_PROFIT_CENTER_MATCH = `
       WHERE x.service_type = m.service_type AND x.is_active = 1 AND x.profit_center_or_location = tr.profit_center)))
 `;
 
+// Group Booking (database/scripts/044): a Group request whose profit
+// center has an active 'Group' mapping (exact or 'ALL') is handled for
+// EVERY service by that mapping — mirrors resolveHRAdminsForRequest.
+const GROUP_MAPPING_ACTIVE = `
+  (COALESCE(tr.booking_for, '') = 'Group' AND EXISTS (
+    SELECT 1 FROM tbl_hr_admin_service_mapping gx
+    INNER JOIN tbl_employees gxe ON gxe.id = gx.user_id AND gxe.is_active = 1
+    WHERE gx.service_type = '${GROUP_MAPPING_TYPE}' AND gx.is_active = 1
+      AND gx.profit_center_or_location IN (tr.profit_center, 'ALL')))
+`;
+
+// Mapping row `m` is the one routing service `serviceExpr` of request `tr`.
+const mappingAppliesSql = (serviceExpr) => `
+  ((${GROUP_MAPPING_ACTIVE} AND m.service_type = '${GROUP_MAPPING_TYPE}')
+    OR (NOT ${GROUP_MAPPING_ACTIVE} AND m.service_type = ${serviceExpr}))
+  AND ${HR_PROFIT_CENTER_MATCH}
+`;
+
 /**
- * "The logged-in user is the HR of this service on request `tr`" — the
- * mapped HR, or their alternate while one is in force (mappingDelegation.js).
+ * "The logged-in user is a Responsible Person of mapping row `m`" — the
+ * primary (m.user_id) or another Responsible Person (044), or the
+ * alternate in force of one of them (mappingDelegation.js).
  */
-const hrMappedSql = (serviceExpr) => `
+const responsibleSql = (ready) => (ready
+  ? `(${mappedToMeSql('m.user_id')}
+      OR EXISTS (SELECT 1 FROM tbl_hr_mapping_users mu
+                 INNER JOIN tbl_employees mue ON mue.id = mu.user_id AND mue.is_active = 1
+                 WHERE mu.mapping_id = m.mapping_id AND mu.user_id <> m.user_id AND ${mappedToMeSql('mu.user_id')}))`
+  : mappedToMeSql('m.user_id'));
+
+/** "The logged-in user is a CC user of mapping row `m`" (044). */
+const CC_OF_MAPPING_SQL = `
+  EXISTS (SELECT 1 FROM tbl_hr_mapping_cc mc
+          INNER JOIN tbl_employees mce ON mce.id = mc.user_id AND mce.is_active = 1
+          WHERE mc.mapping_id = m.mapping_id AND mc.user_id = @userId)
+`;
+
+/** "`who` holds the mapping that routes service `serviceExpr` of request `tr`". */
+const hrMappedSql = (serviceExpr, who) => `
   EXISTS (
     SELECT 1 FROM tbl_hr_admin_service_mapping m
-    WHERE ${mappedToMeSql('m.user_id')} AND m.is_active = 1 AND m.service_type = ${serviceExpr} AND ${HR_PROFIT_CENTER_MATCH}
+    WHERE ${who} AND m.is_active = 1 AND ${mappingAppliesSql(serviceExpr)}
   )
 `;
 
-// HR of the journeys, the hotel(s) or the add-on car(s) of the request.
-const HR_ADMIN_MATCH_EXISTS = `
-  (${hrMappedSql('tr.derived_service_type')}
-    OR (tr.hotel_required = 1 AND ${hrMappedSql("'Hotel'")})
-    OR (tr.car_required = 1 AND ${hrMappedSql("'Car'")}))
+// The journeys, the hotel(s) or the add-on car(s) of the request.
+const anyServiceSql = (who) => `
+  (${hrMappedSql('tr.derived_service_type', who)}
+    OR (tr.hotel_required = 1 AND ${hrMappedSql("'Hotel'", who)})
+    OR (tr.car_required = 1 AND ${hrMappedSql("'Car'", who)}))
 `;
 
-// Extra list columns read by maskRowsForHr.
-const HR_SCOPE_COLUMNS = `
-  CASE WHEN ${hrMappedSql('tr.derived_service_type')} THEN 1 ELSE 0 END AS hr_journey,
-  CASE WHEN tr.hotel_required = 1 AND ${hrMappedSql("'Hotel'")} THEN 1 ELSE 0 END AS hr_hotel,
-  CASE WHEN tr.car_required = 1 AND ${hrMappedSql("'Car'")} THEN 1 ELSE 0 END AS hr_car,
+/**
+ * SQL that follows whether 044 has been run (tbl_hr_mapping_users /
+ * tbl_hr_mapping_cc exist): rendered when used in a template literal, so
+ * the backend works before and after the migration without a restart.
+ */
+const schemaAwareSql = (build) => {
+  const render = () => build(mappingPeopleReadyCached());
+  return { toString: render, valueOf: render, [Symbol.toPrimitive]: render };
+};
+
+// HR (Responsible Person) of any service of the request — action rights.
+const HR_ADMIN_MATCH_EXISTS = schemaAwareSql((ready) => anyServiceSql(responsibleSql(ready)));
+
+// CC user of a mapping of the request — VIEW only (any role).
+const HR_CC_MATCH_EXISTS = schemaAwareSql((ready) => (ready ? anyServiceSql(CC_OF_MAPPING_SQL) : '(1 = 0)'));
+
+// Extra list columns read by maskRowsForHr (display only: CC services show too).
+const HR_SCOPE_COLUMNS = schemaAwareSql((ready) => {
+  const who = ready ? `(${responsibleSql(true)} OR ${CC_OF_MAPPING_SQL})` : responsibleSql(false);
+  return `
+  CASE WHEN ${hrMappedSql('tr.derived_service_type', who)} THEN 1 ELSE 0 END AS hr_journey,
+  CASE WHEN tr.hotel_required = 1 AND ${hrMappedSql("'Hotel'", who)} THEN 1 ELSE 0 END AS hr_hotel,
+  CASE WHEN tr.car_required = 1 AND ${hrMappedSql("'Car'", who)} THEN 1 ELSE 0 END AS hr_car,
   CASE WHEN EXISTS (
     SELECT 1 FROM tbl_approval_log al WHERE al.request_id = tr.request_id AND al.claim_id IS NULL AND al.approver_user_id = @userId
   ) THEN 1 ELSE 0 END AS hr_participant
 `;
+});
 
 /**
  * List pages, for an HRAdmin: on a request they only book part of, the
@@ -211,7 +292,10 @@ async function maskRowsForHr(pool, rows, user) {
 module.exports = {
   assertHRAdminHandlesRequest,
   assertCanViewQuotations,
+  isMappingCcUser,
   getHandledServices,
+  getViewableServices,
+  HR_CC_MATCH_EXISTS,
   handles,
   journeyServiceOf,
   itemServiceOf,

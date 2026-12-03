@@ -12,11 +12,16 @@ const { SERVICE_TYPES } = require('../../utils/serviceTypes');
 const { resolveHRAdminsForRequest } = require('../../utils/hrRouting');
 const { ROLES } = require('../../utils/rbac');
 const { listDelegations, getLeaveStatuses, saveDelegation, removeDelegation } = require('../../utils/mappingDelegation');
+const {
+  GROUP_MAPPING_TYPE, MIGRATION_MESSAGE: PEOPLE_MIGRATION_MESSAGE, mappingPeopleReady, loadMappingPeople, saveMappingPeople
+} = require('../../utils/mappingMembers');
 
-// HR Admin mappings use the travel service types; Finance users get a
-// 'Finance' mapping per profit center (which claims they verify / pay).
+// HR Admin mappings use the travel service types plus 'Group' (Group
+// Booking: every service of a Group request — database/scripts/044);
+// Finance users get a 'Finance' mapping per profit center (which claims
+// they verify / pay).
 const FINANCE_MAPPING_TYPE = 'Finance';
-const MAPPING_TYPES = Object.freeze([...SERVICE_TYPES, FINANCE_MAPPING_TYPE]);
+const MAPPING_TYPES = Object.freeze([...SERVICE_TYPES, GROUP_MAPPING_TYPE, FINANCE_MAPPING_TYPE]);
 const roleForMappingType = (type) => (type === FINANCE_MAPPING_TYPE ? ROLES.FINANCE : ROLES.HR_ADMIN);
 
 /**
@@ -313,6 +318,26 @@ const listAssignableUsers = async (req, res) => {
 };
 
 /**
+ * GET /api/admin/hr-admin-mapping/cc-users
+ * Active employees (any role) for the mapping form's CC users picker.
+ */
+const listCcCandidates = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const result = await pool.request().query(`
+      SELECT id, employee_code, employee_name, official_email, role, is_active
+      FROM tbl_employees
+      WHERE is_active = 1
+      ORDER BY employee_name
+    `);
+    return res.status(200).json({ rows: result.recordset, ready: await mappingPeopleReady(pool) });
+  } catch (error) {
+    console.error('Failed to list CC users:', error);
+    return res.status(500).json({ message: 'Server error while listing users.' });
+  }
+};
+
+/**
  * PUT /api/admin/hr-admin-mapping/user/:userId
  * Body: { service_types: string[], profit_centers: string[], mode: 'replace' | 'add' }
  *
@@ -455,7 +480,9 @@ const saveUserMappings = async (req, res) => {
 // ---------------------------------------------------------------------
 
 // Row order of the sheet.
-const SERVICE_ORDER = ['Car', 'Flight-Domestic', 'Flight-International', 'Hotel', 'Train', FINANCE_MAPPING_TYPE];
+const SERVICE_ORDER = ['Car', 'Flight-Domestic', 'Flight-International', 'Hotel', 'Train', GROUP_MAPPING_TYPE, FINANCE_MAPPING_TYPE];
+
+const MULTI_PRIMARY_MIGRATION_MESSAGE = 'Run database/scripts/046_hotel_workflow_option_messages_multi_primary.sql first to allow more than one Primary.';
 
 const toIdList = (value) => [...new Set((Array.isArray(value) ? value : [])
   .map(Number).filter((n) => Number.isInteger(n) && n > 0))];
@@ -474,9 +501,23 @@ const listServiceGroups = async (req, res) => {
       WHERE m.is_active = 1
     `);
 
+    // Other Responsible Persons + CC users of each row (044; empty before).
+    const people = await loadMappingPeople(pool, result.recordset.map((r) => r.mapping_id));
+    // Extra primaries (046: more than one Primary) and non-primary persons.
+    const extraPrimariesOf = (row) => (people.get(row.mapping_id)?.users || [])
+      .filter((u) => u.is_primary && u.user_id !== row.user_id);
+    const othersOf = (row) => (people.get(row.mapping_id)?.users || [])
+      .filter((u) => !u.is_primary && u.user_id !== row.user_id);
+    const ccOf = (row) => (people.get(row.mapping_id)?.cc || []).filter((c) => c.user_id !== row.user_id);
+    const idsKey = (list) => list.map((p) => p.user_id).sort((a, b) => a - b).join(',');
+
+    // One sheet row = service + the same people (primaries, others, CC).
     const groups = new Map();
     for (const row of result.recordset) {
-      const groupKey = `${row.service_type}||${row.user_id}`;
+      const extraPrimaries = extraPrimariesOf(row);
+      const others = othersOf(row);
+      const cc = ccOf(row);
+      const groupKey = `${row.service_type}||${row.user_id}||${idsKey(extraPrimaries)}||${idsKey(others)}||${idsKey(cc)}`;
       if (!groups.has(groupKey)) {
         groups.set(groupKey, {
           group_key: groupKey,
@@ -487,6 +528,9 @@ const listServiceGroups = async (req, res) => {
           official_email: row.official_email,
           role: row.role,
           user_active: Boolean(row.user_active),
+          extraPrimaries,
+          others,
+          cc_users: cc,
           mapping_ids: [],
           profit_centers: []
         });
@@ -507,12 +551,23 @@ const listServiceGroups = async (req, res) => {
         ...g,
         profit_centers: g.profit_centers.sort((a, b) => (a === 'ALL' ? -1 : b === 'ALL' ? 1 : a.localeCompare(b))),
         alternate: delegations.get(g.user_id) || null,
-        leave: leaves.get(g.user_id) || null
+        leave: leaves.get(g.user_id) || null,
+        // Every Responsible Person, primaries first (row user_id = first
+        // primary), with their own alternate / leave.
+        responsible: [
+          { user_id: g.user_id, employee_code: g.employee_code, employee_name: g.employee_name, official_email: g.official_email, is_active: g.user_active, is_primary: true },
+          ...g.extraPrimaries.map((u) => ({ user_id: u.user_id, employee_code: u.employee_code, employee_name: u.employee_name, official_email: u.official_email, is_active: u.is_active, is_primary: true })),
+          ...g.others.map((u) => ({ user_id: u.user_id, employee_code: u.employee_code, employee_name: u.employee_name, official_email: u.official_email, is_active: u.is_active, is_primary: false }))
+        ].map((p) => ({ ...p, alternate: delegations.get(p.user_id) || null, leave: leaves.get(p.user_id) || null })),
+        primary_user_ids: [g.user_id, ...g.extraPrimaries.map((u) => u.user_id)],
+        other_user_ids: g.others.map((u) => u.user_id),
+        cc_user_ids: g.cc_users.map((c) => c.user_id)
       }))
+      .map(({ extraPrimaries, ...g }) => g)
       .sort((a, b) => orderOf(a.service_type) - orderOf(b.service_type)
         || a.employee_name.localeCompare(b.employee_name));
 
-    return res.status(200).json({ rows });
+    return res.status(200).json({ rows, people_ready: await mappingPeopleReady(pool) });
   } catch (error) {
     console.error('Failed to list mapping service groups:', error);
     return res.status(500).json({ message: 'Server error while listing mappings.' });
@@ -524,9 +579,14 @@ const listServiceGroups = async (req, res) => {
  * Body: {
  *   mapping_ids: number[],   // rows of the sheet row being edited ([] = new row)
  *   service_type: string,
- *   user_id: number,         // Responsible Person
+ *   primary_user_ids?: number[], // one or more Primary Responsible Persons (046);
+ *                            // the first is stored as the row's user_id
+ *   user_id?: number,        // old clients: the single Primary
+ *   other_user_ids?: number[], // other (non-primary) Responsible Persons (same role; 044)
+ *   cc_user_ids?: number[],    // CC users (any active employee; 044)
  *   profit_centers: string[]
  * }
+ * Finance rows keep one person and no CC.
  * Afterwards the sheet row is exactly: this service, this person, these
  * profit centers. Old rows of the edited sheet row that are no
  * longer wanted are deactivated (never hard-deleted). A profit center
@@ -537,19 +597,44 @@ const listServiceGroups = async (req, res) => {
 const saveServiceGroup = async (req, res) => {
   const mappingIds = toIdList(req.body?.mapping_ids);
   const serviceType = String(req.body?.service_type || '').trim();
-  const userId = Number(req.body?.user_id);
+  const legacyUserId = Number(req.body?.user_id) || 0;
+  const sentPrimaries = toIdList(req.body?.primary_user_ids);
+  let primaryIds = sentPrimaries.length ? sentPrimaries : (legacyUserId ? [legacyUserId] : []);
+  const userId = primaryIds[0] || 0;
   const rawProfitCenters = [...new Set((req.body?.profit_centers || []).map((v) => String(v).trim()).filter(Boolean))];
 
   if (!serviceType || !MAPPING_TYPES.includes(serviceType)) {
     return res.status(400).json({ message: `Select a service. Allowed: ${MAPPING_TYPES.join(', ')}` });
   }
-  if (!userId) return res.status(400).json({ message: 'Select the Responsible Person.' });
+  if (!userId) return res.status(400).json({ message: 'Mark at least one Responsible Person as Primary.' });
   if (rawProfitCenters.length === 0) return res.status(400).json({ message: 'Select at least one profit center.' });
+  const isFinance = serviceType === FINANCE_MAPPING_TYPE;
+  // Finance rows keep one person.
+  if (isFinance) primaryIds = [userId];
+  const otherIds = isFinance ? [] : toIdList(req.body?.other_user_ids).filter((id) => !primaryIds.includes(id));
+  const ccIds = isFinance ? [] : toIdList(req.body?.cc_user_ids).filter((id) => !primaryIds.includes(id) && !otherIds.includes(id));
+  const extraPrimaryIds = primaryIds.slice(1);
 
   try {
     const pool = await connectDB();
     const roleError = await assertUserCanHoldMapping(pool, userId, serviceType);
     if (roleError) return res.status(400).json({ message: roleError });
+
+    const peopleReady = await mappingPeopleReady(pool);
+    if (!peopleReady && (extraPrimaryIds.length || otherIds.length || ccIds.length || serviceType === GROUP_MAPPING_TYPE)) {
+      return res.status(400).json({ message: PEOPLE_MIGRATION_MESSAGE });
+    }
+    for (const otherId of [...extraPrimaryIds, ...otherIds]) {
+      // eslint-disable-next-line no-await-in-loop
+      const otherError = await assertUserCanHoldMapping(pool, otherId, serviceType);
+      if (otherError) return res.status(400).json({ message: `Responsible Person: ${otherError}` });
+    }
+    if (ccIds.length) {
+      const ccReq = pool.request();
+      const params = ccIds.map((id, i) => { ccReq.input(`cc${i}`, sql.Int, id); return `@cc${i}`; });
+      const found = (await ccReq.query(`SELECT id FROM tbl_employees WHERE id IN (${params.join(', ')})`)).recordset.length;
+      if (found !== ccIds.length) return res.status(400).json({ message: 'A selected CC user does not exist.' });
+    }
 
     const profitCenters = [];
     for (const pc of rawProfitCenters) {
@@ -609,20 +694,32 @@ const saveServiceGroup = async (req, res) => {
       }
 
       // 2. Every wanted profit center: keep / re-activate / insert.
+      const finalIds = [];
       for (const pc of profitCenters) {
         const reuseId = keepIds.get(pc)
           || sameService.find((r) => !r.is_active && r.user_id === userId && r.profit_center_or_location === pc)?.mapping_id;
         if (reuseId) {
           // eslint-disable-next-line no-await-in-loop
           await run('UPDATE tbl_hr_admin_service_mapping SET is_active = 1 WHERE mapping_id = @id', { id: [sql.Int, reuseId] });
+          finalIds.push(reuseId);
           if (keepIds.has(pc)) kept += 1; else added += 1;
         } else {
           // eslint-disable-next-line no-await-in-loop
-          await run(`
+          const inserted = await run(`
             INSERT INTO tbl_hr_admin_service_mapping (user_id, service_type, profit_center_or_location)
+            OUTPUT INSERTED.mapping_id
             VALUES (@userId, @serviceType, @pc)
           `, { userId: [sql.Int, userId], serviceType: [sql.VarChar, serviceType], pc: [sql.NVarChar, pc] });
+          finalIds.push(inserted.recordset[0].mapping_id);
           added += 1;
+        }
+      }
+
+      // 3. Responsible Persons (primary + others) and CC users of every row (044).
+      if (peopleReady) {
+        for (const mappingId of finalIds) {
+          // eslint-disable-next-line no-await-in-loop
+          await saveMappingPeople(transaction, mappingId, { primaryIds, otherIds, ccIds });
         }
       }
       await transaction.commit();
@@ -638,8 +735,16 @@ const saveServiceGroup = async (req, res) => {
       removed
     });
   } catch (error) {
+    if ((error.number === 2601 || error.number === 2627)
+      && (/UX_hr_mapping_users_one_primary|tbl_hr_mapping_users/i.test(error.message || ''))) {
+      return res.status(400).json({ message: MULTI_PRIMARY_MIGRATION_MESSAGE });
+    }
     if (error.number === 2601 || error.number === 2627) {
       return res.status(409).json({ message: 'One of these profit centers was just mapped for this service by someone else. Reload and try again.' });
+    }
+    // 547: CK_hr_mapping_service_type without 'Group'; 208: people tables missing.
+    if ((error.number === 547 && /CK_hr_mapping_service_type/.test(error.message || '')) || error.number === 208) {
+      return res.status(400).json({ message: PEOPLE_MIGRATION_MESSAGE });
     }
     console.error('Failed to save mapping row:', error);
     return res.status(500).json({ message: 'Server error while saving the mapping.' });
@@ -749,6 +854,7 @@ module.exports = {
   MAPPING_TYPES,
   listGroupedMappings,
   listAssignableUsers,
+  listCcCandidates,
   saveUserMappings,
   listMappings,
   createMapping,

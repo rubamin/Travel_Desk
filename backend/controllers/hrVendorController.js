@@ -6,7 +6,7 @@ const { writeAuditLog } = require('../utils/auditLog');
 
 const { buildFrontendLink } = require('../utils/appUrl');
 const { computeQuoteCap, rupees } = require('../utils/policyCaps');
-const { resolveHRAdminsForRequest } = require('../utils/hrRouting');
+const { notifyServiceTeams } = require('../utils/hrRouting');
 const { ROLES } = require('../utils/rbac');
 const { roleLabel, startQuoteDeviation, advanceQuoteDeviation } = require('../utils/approvalWorkflow');
 const { getHandledServices, handles, quoteServiceToServiceType } = require('../utils/hrAccess');
@@ -545,19 +545,13 @@ const quotationBhDecision = async (req, res) => {
 
     // Tell the HR Admin(s) on this request.
     try {
-      const resolution = await resolveHRAdminsForRequest(Number(id));
-      const notified = new Set();
-      for (const s of resolution.services) {
-        if (!s.assignedHRAdminUserId || notified.has(s.assignedHRAdminUserId)) continue;
-        notified.add(s.assignedHRAdminUserId);
-        // eslint-disable-next-line no-await-in-loop
-        // eslint-disable-next-line no-nested-ternary
-        await notify(s.assignedHRAdminUserId, Number(id), action === 'Approved'
-          ? (nextStep.done
-            ? `${stepLabel} approved the above-policy ${service} quotation on request #${id} — it is now finalized.`
-            : `${stepLabel} approved the above-policy ${service} quotation on request #${id} — now waiting on ${nextStep.label}.`)
-          : `${stepLabel} rejected the above-policy ${service} quotation on request #${id}. Pick another quotation.`);
-      }
+      // Every Responsible Person of the mapping(s); CC users are copied.
+      // eslint-disable-next-line no-nested-ternary
+      await notifyServiceTeams(Number(id), action === 'Approved'
+        ? (nextStep.done
+          ? `${stepLabel} approved the above-policy ${service} quotation on request #${id} — it is now finalized.`
+          : `${stepLabel} approved the above-policy ${service} quotation on request #${id} — now waiting on ${nextStep.label}.`)
+        : `${stepLabel} rejected the above-policy ${service} quotation on request #${id}. Pick another quotation.`);
     } catch (notifyError) {
       console.error('Failed to notify HR of BH quotation decision (non-fatal):', notifyError);
     }
@@ -585,7 +579,7 @@ const listQuotationDeviations = async (req, res) => {
     const result = await pool.request().input('userId', sql.Int, req.user.userId).query(`
       SELECT q.quote_id, q.request_id, q.vendor_code, v.vendor_name, q.amount_gst_inclusive, q.policy_cap,
              q.deviation_reason, COALESCE(q.service_type, q.travel_type, tr.trip_mode) AS service,
-             tr.from_city, tr.to_city, tr.trip_start_date, tr.trip_end_date, tr.profit_center,
+             tr.from_city, tr.to_city, tr.trip_start_date, tr.trip_end_date, tr.profit_center, tr.created_at AS request_created_at,
              e.employee_name AS traveler_name, e.employee_code AS traveler_code,
              q.deviation_level, q.deviation_approver_user_id
       FROM tbl_quotations q

@@ -8,6 +8,7 @@ import { useColumnFilters, FilterRow, filterRows } from '../../components/common
 import TableFooter from '../../components/common/TableFooter';
 
 const FINANCE = 'Finance';
+const GROUP = 'Group';
 
 // Same order + wording as the Travel Desk contact sheet.
 const SERVICES = [
@@ -16,17 +17,35 @@ const SERVICES = [
   { value: 'Flight-International', label: 'International Flight Booking' },
   { value: 'Hotel', label: 'Hotel Booking (Domestic & International)' },
   { value: 'Train', label: 'Train Booking' },
+  // Group Booking: handles every service (train / flight / car / hotel) of a
+  // Group request from these profit centers (database/scripts/044).
+  { value: GROUP, label: 'Group Booking' },
   // Finance (expense claims) only while the expense module is on.
   ...(EXPENSE_MODULE_ENABLED ? [{ value: FINANCE, label: 'Finance (Expense Claims)' }] : [])
 ];
 const serviceLabel = (value) => SERVICES.find((s) => s.value === value)?.label || value;
 const PAGE_TITLE = EXPENSE_MODULE_ENABLED ? 'Admin / HR & Finance Mapping' : 'Admin / HR Mapping';
 
-// Alternate user (optional, no dates): whenever the Responsible Person is
-// on leave (they add it from My Profile), everything mapped to them goes
-// to the alternate; the day after the leave it comes back to them.
-const emptyForm = { mapping_ids: [], service_type: '', user_id: '', profit_centers: [], alt_user_id: '' };
+// Several Responsible Persons per row (one or more Primary — shown first and
+// get the mails as "To"; all of them can act), plus CC users (copied on mails and
+// in-app notifications, view only).
+// Alternate user (optional, no dates, per person): whenever a Responsible
+// Person is on leave (they add it from My Profile), the alternate acts in
+// their place; the day after the leave it comes back to them.
+const emptyForm = {
+  mapping_ids: [], service_type: '', user_id: '', primary_ids: [], responsible_ids: [], cc_user_ids: [], profit_centers: [], alt_by_user: {}
+};
+// Primaries still ticked (order kept — the first one is stored as the row's
+// user_id); falls back to the first ticked person when none is left.
+const keepPrimaries = (primaryIds, ids, pickFirst = true) => {
+  const kept = (primaryIds || []).filter((id) => ids.includes(id));
+  return kept.length || !pickFirst ? kept : ids.slice(0, 1);
+};
 const alternateIdOf = (alternate) => (alternate ? String(alternate.delegate_user_id) : '');
+// Primary first, then the others (each { user_id, employee_name, ..., alternate, leave }).
+const responsibleOf = (g) => (g.responsible && g.responsible.length
+  ? g.responsible
+  : [{ user_id: g.user_id, employee_name: g.employee_name, employee_code: g.employee_code, official_email: g.official_email, is_active: g.user_active, is_primary: true, alternate: g.alternate, leave: g.leave }]);
 
 // Alternate cell: whether the person is on leave and who is covering.
 const LeaveBadge = ({ leave, alternate }) => {
@@ -47,6 +66,9 @@ const HRAdminServiceMapping = () => {
   const [groups, setGroups] = useState([]);
   const cf = useColumnFilters();
   const [users, setUsers] = useState([]);
+  const [ccCandidates, setCcCandidates] = useState([]);
+  // false until database/scripts/044 is run: one person per row, no CC / Group.
+  const [peopleReady, setPeopleReady] = useState(true);
   const [profitCenters, setProfitCenters] = useState([]);
   const [message, setMessage] = useState('');
   const [conflicts, setConflicts] = useState([]);
@@ -65,6 +87,7 @@ const HRAdminServiceMapping = () => {
       const res = await api.get('/admin/hr-admin-mapping/service-groups');
       // Finance mappings stay saved but are not shown while the expense module is off.
       setGroups((res.data.rows || []).filter((g) => EXPENSE_MODULE_ENABLED || g.service_type !== FINANCE));
+      if (res.data.people_ready !== undefined) setPeopleReady(Boolean(res.data.people_ready));
     } catch (err) {
       setMessage(err.response?.data?.message || 'Failed to load mappings.');
     }
@@ -73,6 +96,7 @@ const HRAdminServiceMapping = () => {
   useEffect(() => { loadGroups(); }, [loadGroups]);
   useEffect(() => {
     api.get('/admin/hr-admin-mapping/assignable-users').then((res) => setUsers(res.data.rows)).catch(() => {});
+    api.get('/admin/hr-admin-mapping/cc-users').then((res) => setCcCandidates(res.data.rows || [])).catch(() => {});
     api.get('/lookups/profit-centers').then((res) => setProfitCenters(res.data.profitCenters || [])).catch(() => {});
   }, []);
 
@@ -81,12 +105,18 @@ const HRAdminServiceMapping = () => {
   const roleUsers = users.filter((u) => u.role === neededRole);
   const selectedUser = users.find((u) => String(u.id) === String(form.user_id));
 
-  // The user's alternate is per person (all their mappings), so take it
-  // from any sheet row of that person.
-  const alternateForUser = useCallback(
-    (userId) => groups.find((g) => String(g.user_id) === String(userId) && g.alternate)?.alternate || null,
-    [groups]
-  );
+  // A user's alternate is per person (all their mappings), so take it
+  // from any sheet row where they are a Responsible Person.
+  const alternateForUser = useCallback((userId) => {
+    for (const g of groups) {
+      const p = responsibleOf(g).find((x) => String(x.user_id) === String(userId) && x.alternate);
+      if (p) return p.alternate;
+    }
+    return null;
+  }, [groups]);
+  const altMapFor = (ids) => Object.fromEntries(ids.map((id) => [String(id), alternateIdOf(alternateForUser(id))]));
+  const userById = (id) => users.find((u) => String(u.id) === String(id));
+  const allowMany = peopleReady && !isFinance;
 
   // Profit centers already taken for this service by OTHER rows — shown in
   // the picker so the admin sees the owner before saving.
@@ -114,12 +144,18 @@ const HRAdminServiceMapping = () => {
   const openEditForm = (g) => {
     setFormMode('edit');
     setConflicts([]);
+    const responsibleIds = responsibleOf(g).map((p) => String(p.user_id));
+    const primaryIds = responsibleOf(g).filter((p) => p.is_primary).map((p) => String(p.user_id));
+    if (primaryIds.length === 0) primaryIds.push(String(g.user_id));
     setForm({
       mapping_ids: g.mapping_ids,
       service_type: g.service_type,
-      user_id: String(g.user_id),
+      user_id: primaryIds[0],
+      primary_ids: primaryIds,
+      responsible_ids: responsibleIds,
+      cc_user_ids: (g.cc_user_ids || []).map(String),
       profit_centers: g.profit_centers,
-      alt_user_id: alternateIdOf(g.alternate)
+      alt_by_user: Object.fromEntries(responsibleOf(g).map((p) => [String(p.user_id), alternateIdOf(p.alternate)]))
     });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -129,19 +165,51 @@ const HRAdminServiceMapping = () => {
     const serviceType = e.target.value;
     setConflicts([]);
     setForm((prev) => {
-      const keepUser = users.find((u) => String(u.id) === String(prev.user_id))?.role === (serviceType === FINANCE ? FINANCE : 'HRAdmin');
+      const role = serviceType === FINANCE ? FINANCE : 'HRAdmin';
+      const keep = prev.responsible_ids.filter((id) => userById(id)?.role === role);
+      // Finance keeps one person and no CC.
+      const ids = serviceType === FINANCE ? keep.filter((id) => id === prev.user_id).slice(0, 1) : keep;
+      const primaryIds = keepPrimaries(prev.primary_ids, ids);
       return {
         ...prev,
         service_type: serviceType,
-        user_id: keepUser ? prev.user_id : '',
-        alt_user_id: keepUser ? prev.alt_user_id : ''
+        responsible_ids: ids,
+        primary_ids: primaryIds,
+        user_id: primaryIds[0] || '',
+        cc_user_ids: serviceType === FINANCE ? [] : prev.cc_user_ids
       };
     });
   };
 
+  // Single picker (Finance, or before 044): that person is the primary.
   const handleUserChange = (e) => {
     const userId = e.target.value;
-    setForm((prev) => ({ ...prev, user_id: userId, alt_user_id: alternateIdOf(alternateForUser(userId)) }));
+    setForm((prev) => ({ ...prev, user_id: userId, primary_ids: userId ? [userId] : [], responsible_ids: userId ? [userId] : [], alt_by_user: altMapFor(userId ? [userId] : []) }));
+  };
+
+  // Multi picker: keep the primaries still ticked, else the first ticked person.
+  const handleResponsibleChange = (ids) => {
+    setForm((prev) => {
+      const primaryIds = keepPrimaries(prev.primary_ids, ids);
+      return {
+        ...prev,
+        responsible_ids: ids,
+        primary_ids: primaryIds,
+        user_id: primaryIds[0] || '',
+        cc_user_ids: prev.cc_user_ids.filter((id) => !ids.includes(id)),
+        alt_by_user: { ...altMapFor(ids), ...Object.fromEntries(Object.entries(prev.alt_by_user).filter(([id]) => ids.includes(id))) }
+      };
+    });
+  };
+
+  // Primary checkbox (one or more; at least one is checked on save).
+  const togglePrimary = (id) => {
+    setForm((prev) => {
+      const primaryIds = prev.primary_ids.includes(id)
+        ? prev.primary_ids.filter((x) => x !== id)
+        : [...prev.primary_ids, id];
+      return { ...prev, primary_ids: primaryIds, user_id: primaryIds[0] || '' };
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -149,30 +217,43 @@ const HRAdminServiceMapping = () => {
     setMessage('');
     setConflicts([]);
     if (!form.service_type) { setMessage('Select a service.'); return; }
-    if (!form.user_id) { setMessage('Select the Responsible Person.'); return; }
+    if (allowMany && form.responsible_ids.length === 0) { setMessage('Select at least one Responsible Person.'); return; }
+    if (!form.user_id || (allowMany && form.primary_ids.length === 0)) {
+      setMessage(allowMany ? 'Mark at least one Responsible Person as Primary.' : 'Select the Responsible Person.');
+      return;
+    }
     if (form.profit_centers.length === 0) { setMessage('Select at least one profit center.'); return; }
-    const hasAlternate = Boolean(form.alt_user_id);
-    const previousAlternate = alternateIdOf(alternateForUser(form.user_id));
+    const personIds = form.responsible_ids.includes(form.user_id) ? form.responsible_ids : [form.user_id, ...form.responsible_ids];
+    const primaryIds = allowMany ? form.primary_ids.filter((id) => personIds.includes(id)) : [form.user_id];
 
     setSaving(true);
     try {
       const response = await api.put('/admin/hr-admin-mapping/service-group', {
         mapping_ids: form.mapping_ids,
         service_type: form.service_type,
-        user_id: Number(form.user_id),
+        user_id: Number(primaryIds[0]),
+        primary_user_ids: primaryIds.map(Number),
+        other_user_ids: allowMany ? personIds.filter((id) => !primaryIds.includes(id)).map(Number) : [],
+        cc_user_ids: allowMany ? form.cc_user_ids.map(Number) : [],
         profit_centers: form.profit_centers
       });
-      let alternateNote = '';
-      if (hasAlternate && form.alt_user_id !== previousAlternate) {
-        const alt = await api.put(`/admin/hr-admin-mapping/user/${form.user_id}/alternate`, {
-          delegate_user_id: Number(form.alt_user_id)
-        });
-        alternateNote = ` ${alt.data.message}`;
-      } else if (!hasAlternate && previousAlternate) {
-        await api.delete(`/admin/hr-admin-mapping/user/${form.user_id}/alternate`);
-        alternateNote = ' Alternate removed.';
+      // Alternates are per person: save only the ones that changed.
+      const notes = [];
+      for (const id of personIds) {
+        const wanted = form.alt_by_user[id] || '';
+        const previous = alternateIdOf(alternateForUser(id));
+        if (wanted === previous) continue;
+        if (wanted) {
+          // eslint-disable-next-line no-await-in-loop
+          const alt = await api.put(`/admin/hr-admin-mapping/user/${id}/alternate`, { delegate_user_id: Number(wanted) });
+          notes.push(alt.data.message);
+        } else {
+          // eslint-disable-next-line no-await-in-loop
+          await api.delete(`/admin/hr-admin-mapping/user/${id}/alternate`);
+          notes.push(`Alternate of ${userById(id)?.employee_name || 'the user'} removed.`);
+        }
       }
-      setMessage(`${response.data.message}${alternateNote}`);
+      setMessage([response.data.message, ...notes].join(' '));
       setShowForm(false);
       loadGroups();
     } catch (err) {
@@ -211,15 +292,19 @@ const HRAdminServiceMapping = () => {
 
   const q = filter.trim().toLowerCase();
   const searchedGroups = q
-    ? groups.filter((g) => [serviceLabel(g.service_type), g.employee_name, g.official_email, g.alternate?.delegate_name, ...g.profit_centers]
-      .some((v) => String(v || '').toLowerCase().includes(q)))
+    ? groups.filter((g) => [
+      serviceLabel(g.service_type), g.official_email, ...g.profit_centers,
+      ...responsibleOf(g).flatMap((p) => [p.employee_name, p.alternate?.delegate_name]),
+      ...(g.cc_users || []).map((c) => c.employee_name)
+    ].some((v) => String(v || '').toLowerCase().includes(q)))
     : groups;
   const visibleGroups = filterRows(searchedGroups, cf.debounced, {
     service: (g) => serviceLabel(g.service_type),
     profit_centers: (g) => g.profit_centers.join(' '),
-    person: (g) => `${g.employee_name || ''} ${g.user_active ? '' : 'inactive'}`,
-    email: (g) => g.official_email,
-    alternate: (g) => (g.alternate ? `${g.alternate.delegate_name} ${g.alternate.delegate_code}` : '')
+    person: (g) => `${responsibleOf(g).map((p) => p.employee_name).join(' ')} ${g.user_active ? '' : 'inactive'}`,
+    email: (g) => responsibleOf(g).map((p) => p.official_email).join(' '),
+    cc: (g) => (g.cc_users || []).map((c) => `${c.employee_name} ${c.employee_code}`).join(' '),
+    alternate: (g) => responsibleOf(g).map((p) => (p.alternate ? `${p.alternate.delegate_name} ${p.alternate.delegate_code}` : '')).join(' ')
   }, ['service']);
 
   return (
@@ -228,8 +313,10 @@ const HRAdminServiceMapping = () => {
         <div>
           <h2 className="fw-bold mb-1">{PAGE_TITLE}</h2>
           <p className="text-muted mb-0">
-            One row per service: tick the profit centers and pick the Responsible Person. Requests from those profit
-            centers for that service go to them — or to their alternate on the days they have marked as leave in My Profile.
+            One row per service: tick the profit centers and pick the Responsible Persons (one or more Primary). Requests from those
+            profit centers for that service go to all of them — each one's alternate acts on the days they have marked as leave
+            in My Profile. CC users get a copy of the mails and notifications. A Group Booking row handles every service of a
+            Group request.
           </p>
         </div>
         <button className="btn btn-primary" onClick={openAddForm} type="button">+ Add Mapping</button>
@@ -258,23 +345,84 @@ const HRAdminServiceMapping = () => {
               <label className="form-label">Service</label>
               <select className="form-select" value={form.service_type} onChange={handleServiceChange} required disabled={formMode === 'edit'}>
                 <option value="">— Select —</option>
-                {SERVICES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                {SERVICES.map((s) => (
+                  <option key={s.value} value={s.value} disabled={s.value === GROUP && !peopleReady}>{s.label}</option>
+                ))}
               </select>
               {formMode === 'edit' && <div className="form-text">To change the service, remove this row and add a new one.</div>}
+              {form.service_type === GROUP && (
+                <div className="form-text">
+                  Group requests from these profit centers go to these people for every service (train / flight / car / hotel).
+                  Without a Group Booking row, a Group request follows the normal per-service mapping.
+                </div>
+              )}
 
-              <label className="form-label mt-3">Responsible Person</label>
-              <select className="form-select" value={form.user_id} onChange={handleUserChange} required disabled={!form.service_type}>
-                <option value="">— Select —</option>
-                {roleUsers.map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
-              </select>
+              {allowMany ? (
+                <>
+                  <label className="form-label mt-3">Responsible Persons</label>
+                  <MultiCheckSelect
+                    idPrefix="resp"
+                    options={roleUsers.map((u) => ({ value: String(u.id), label: userOptionLabel(u) }))}
+                    value={form.responsible_ids}
+                    onChange={handleResponsibleChange}
+                    searchable
+                    height={160}
+                    disabled={!form.service_type}
+                    emptyText={`No ${roleLabel(neededRole)} users.`}
+                  />
+                  {form.responsible_ids.length > 0 && (
+                    <div className="border rounded p-2 mt-2">
+                      <div className="small text-muted mb-1">
+                        Primary — tick one or more (main responsibility — shown first and get the mails as "To"):
+                      </div>
+                      {form.responsible_ids.map((id) => (
+                        <div className="form-check" key={id}>
+                          <input
+                            className="form-check-input"
+                            type="checkbox"
+                            id={`primary-${id}`}
+                            checked={form.primary_ids.includes(id)}
+                            onChange={() => togglePrimary(id)}
+                          />
+                          <label className="form-check-label small" htmlFor={`primary-${id}`}>
+                            {userById(id)?.employee_name || id}
+                            {form.primary_ids.includes(id) && <span className="badge bg-primary ms-1">Primary</span>}
+                          </label>
+                        </div>
+                      ))}
+                      {form.primary_ids.length === 0 && (
+                        <div className="small text-danger mt-1">Mark at least one Responsible Person as Primary.</div>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <label className="form-label mt-3">Responsible Person</label>
+                  <select className="form-select" value={form.user_id} onChange={handleUserChange} required disabled={!form.service_type}>
+                    <option value="">— Select —</option>
+                    {roleUsers.map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
+                  </select>
+                  {!peopleReady && !isFinance && (
+                    <div className="form-text">More than one Responsible Person, CC users and Group Booking need database script 044.</div>
+                  )}
+                </>
+              )}
               {form.service_type && roleUsers.length === 0 && (
                 <div className="form-text text-warning">
                   No {roleLabel(neededRole)} users — set the role in Employee Master first.
                 </div>
               )}
 
-              <label className="form-label mt-3">Email ID</label>
-              <input className="form-control" value={selectedUser?.official_email || ''} readOnly placeholder="Comes from Employee Master" />
+              <label className="form-label mt-3">Email ID (Primary)</label>
+              <input
+                className="form-control"
+                value={allowMany
+                  ? form.primary_ids.map((id) => userById(id)?.official_email).filter(Boolean).join(', ')
+                  : (selectedUser?.official_email || '')}
+                readOnly
+                placeholder="Comes from Employee Master"
+              />
 
             </div>
 
@@ -298,27 +446,62 @@ const HRAdminServiceMapping = () => {
             </div>
           </div>
 
+          {allowMany && form.service_type && (
+            <div className="mt-3">
+              <label className="form-label">CC Users (optional)</label>
+              <div className="small text-muted mb-1">
+                Get a copy (CC) of every e-mail and the in-app notification for requests routed through this row, and can view
+                those requests — they do not act on them.
+              </div>
+              <MultiCheckSelect
+                idPrefix="cc"
+                options={ccCandidates
+                  .filter((u) => !form.responsible_ids.includes(String(u.id)) && String(u.id) !== form.user_id)
+                  .map((u) => ({ value: String(u.id), label: userOptionLabel(u) }))}
+                value={form.cc_user_ids}
+                onChange={(v) => setForm((prev) => ({ ...prev, cc_user_ids: v }))}
+                searchable
+                height={160}
+                emptyText="No employees."
+              />
+            </div>
+          )}
+
           {form.user_id && (
             <div className="border rounded p-3 mt-3 bg-light">
-              <div className="fw-semibold small mb-1">Alternate user (optional)</div>
+              <div className="fw-semibold small mb-1">Alternate user (optional, per person)</div>
               <div className="small text-muted mb-2">
-                No dates here — {selectedUser?.employee_name || 'this person'} adds their own leave from <strong>My Profile</strong>.
-                On those days everything mapped to them (all services, all rows) goes to the alternate; from the next day it comes back to them.
+                No dates here — each person adds their own leave from <strong>My Profile</strong>.
+                On those days everything mapped to them (all services, all rows) goes to their alternate; from the next day it comes back to them.
               </div>
               <div className="row g-2 align-items-end">
-                <div className="col-md-6">
-                  <label className="form-label small mb-1">Alternate user</label>
-                  <select
-                    className="form-select form-select-sm"
-                    value={form.alt_user_id}
-                    onChange={(e) => setForm((prev) => ({ ...prev, alt_user_id: e.target.value }))}
-                  >
-                    <option value="">— None —</option>
-                    {users
-                      .filter((u) => u.role === selectedUser?.role && String(u.id) !== String(form.user_id))
-                      .map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
-                  </select>
-                </div>
+                {(form.responsible_ids.includes(form.user_id) ? form.responsible_ids : [form.user_id, ...form.responsible_ids])
+                  .slice()
+                  .sort((a, b) => Number(form.primary_ids.includes(b)) - Number(form.primary_ids.includes(a)))
+                  .map((id) => {
+                    const person = userById(id);
+                    return (
+                      <div className="col-md-6" key={id}>
+                        <label className="form-label small mb-1">
+                          Alternate of {person?.employee_name || id}
+                          {(form.primary_ids.includes(id) || id === form.user_id) && <span className="badge bg-primary ms-1">Primary</span>}
+                        </label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={form.alt_by_user[id] || ''}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setForm((prev) => ({ ...prev, alt_by_user: { ...prev.alt_by_user, [id]: value } }));
+                          }}
+                        >
+                          <option value="">— None —</option>
+                          {users
+                            .filter((u) => u.role === person?.role && String(u.id) !== String(id))
+                            .map((u) => <option key={u.id} value={u.id}>{userOptionLabel(u)}</option>)}
+                        </select>
+                      </div>
+                    );
+                  })}
               </div>
             </div>
           )}
@@ -349,12 +532,13 @@ const HRAdminServiceMapping = () => {
                   <th style={headStyle}>Sr. No</th>
                   <th style={headStyle}>Service</th>
                   <th style={headStyle}>Profit Centers</th>
-                  <th style={headStyle}>Responsible Person</th>
+                  <th style={headStyle}>Responsible Persons</th>
                   <th style={headStyle}>Email ID</th>
+                  <th style={headStyle}>CC Users</th>
                   <th style={headStyle}>Alternate</th>
                   <th style={{ ...headStyle, width: 1 }}></th>
                 </tr>
-                <FilterRow columns={[null, { key: 'service', options: SERVICES.map((x) => ({ value: x.label, label: x.label })) }, { key: 'profit_centers' }, { key: 'person' }, { key: 'email' }, { key: 'alternate' }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'service', options: SERVICES.map((x) => ({ value: x.label, label: x.label })) }, { key: 'profit_centers' }, { key: 'person' }, { key: 'email' }, { key: 'cc' }, { key: 'alternate' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {visibleGroups.map((g, index) => (
@@ -367,18 +551,43 @@ const HRAdminServiceMapping = () => {
                       ))}
                     </td>
                     <td>
-                      {g.employee_name}
-                      {!g.user_active && <span className="badge bg-secondary ms-1">User inactive</span>}
-                    </td>
-                    <td>{g.official_email ? <a href={`mailto:${g.official_email}`}>{g.official_email}</a> : '—'}</td>
-                    <td className="small">
-                      {g.alternate ? (
-                        <div>
-                          {g.alternate.delegate_name} ({g.alternate.delegate_code})
-                          {!g.alternate.delegate_active && <span className="badge bg-secondary ms-1">Inactive</span>}
+                      {responsibleOf(g).map((p) => (
+                        <div key={p.user_id} className={p.is_primary ? 'fw-bold' : 'small'}>
+                          {p.employee_name}
+                          {p.is_primary && responsibleOf(g).length > 1 && <span className="badge bg-primary ms-1">Primary</span>}
+                          {!p.is_active && <span className="badge bg-secondary ms-1">User inactive</span>}
                         </div>
-                      ) : <span className="text-muted">—</span>}
-                      <LeaveBadge leave={g.leave} alternate={g.alternate} />
+                      ))}
+                    </td>
+                    <td className="small">
+                      {responsibleOf(g).map((p) => (
+                        <div key={p.user_id}>{p.official_email ? <a href={`mailto:${p.official_email}`}>{p.official_email}</a> : '—'}</div>
+                      ))}
+                    </td>
+                    <td className="small">
+                      {(g.cc_users || []).length
+                        ? g.cc_users.map((c) => (
+                          <div key={c.user_id}>
+                            {c.employee_name}
+                            {!c.is_active && <span className="badge bg-secondary ms-1">Inactive</span>}
+                          </div>
+                        ))
+                        : <span className="text-muted">—</span>}
+                    </td>
+                    <td className="small">
+                      {responsibleOf(g).every((p) => !p.alternate && !p.leave) && <span className="text-muted">—</span>}
+                      {responsibleOf(g).map((p) => ((p.alternate || p.leave) ? (
+                        <div key={p.user_id} className="mb-1">
+                          {responsibleOf(g).length > 1 && <span className="text-muted">{p.employee_name}: </span>}
+                          {p.alternate ? (
+                            <>
+                              {p.alternate.delegate_name} ({p.alternate.delegate_code})
+                              {!p.alternate.delegate_active && <span className="badge bg-secondary ms-1">Inactive</span>}
+                            </>
+                          ) : <span className="text-muted">no alternate</span>}
+                          <div><LeaveBadge leave={p.leave} alternate={p.alternate} /></div>
+                        </div>
+                      ) : null))}
                     </td>
                     <td className="text-nowrap">
                       <button className="btn btn-sm btn-outline-primary me-1" onClick={() => openEditForm(g)} type="button">Edit</button>
@@ -387,7 +596,7 @@ const HRAdminServiceMapping = () => {
                   </tr>
                 ))}
                 {visibleGroups.length === 0 && (
-                  <tr><td colSpan={7} className="text-center text-muted py-4">{groups.length ? 'No row matches the search / filters.' : 'No active mappings yet.'}</td></tr>
+                  <tr><td colSpan={8} className="text-center text-muted py-4">{groups.length ? 'No row matches the search / filters.' : 'No active mappings yet.'}</td></tr>
                 )}
               </tbody>
             </table>
@@ -434,8 +643,21 @@ const HRAdminServiceMapping = () => {
                     <tr key={s.serviceType} className={s.assignedHRAdminUserId ? '' : 'table-warning'}>
                       <td className="text-muted">{index + 1}</td>
                       <td>{serviceLabel(s.serviceType)}</td>
-                      <td>{s.assignedHRAdminName ? `${s.assignedHRAdminName} (${s.assignedHRAdminEmployeeCode})` : '— unassigned —'}</td>
-                      <td>{s.matchedOn || '—'}</td>
+                      <td>
+                        {(s.responsiblePeople && s.responsiblePeople.length)
+                          ? s.responsiblePeople.map((p) => (
+                            <div key={p.userId} className={p.isPrimary ? 'fw-bold' : 'small'}>
+                              {p.name} ({p.code})
+                              {p.isPrimary && <span className="badge bg-primary ms-1">Primary</span>}
+                              {p.delegated && <span className="text-muted small"> — alternate for {p.mappedName}</span>}
+                            </div>
+                          ))
+                          : (s.assignedHRAdminName ? `${s.assignedHRAdminName} (${s.assignedHRAdminEmployeeCode})` : '— unassigned —')}
+                        {(s.ccPeople || []).length > 0 && (
+                          <div className="small text-muted">CC: {s.ccPeople.map((c) => c.name).join(', ')}</div>
+                        )}
+                      </td>
+                      <td>{s.matchedOn || '—'}{s.groupMapping ? ' (Group Booking)' : ''}</td>
                       <td>{[s.delegated ? `Alternate for ${s.mappedHRAdminName}.` : '', s.warning || ''].filter(Boolean).join(' ')}</td>
                     </tr>
                   ))}

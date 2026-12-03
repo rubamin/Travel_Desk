@@ -9,8 +9,9 @@ export const ROLES = Object.freeze({
   EMPLOYEE: 'Employee',
   MANAGER: 'Manager', // can be chosen as a Reporting Manager
   BUSINESS_HEAD: 'BusinessHead',
+  CMD: 'CMD', // Chairman & Managing Director: top approver, books travel
   HR_ADMIN: 'HRAdmin',
-  MAIN_ADMIN: 'MainAdmin',
+  MAIN_ADMIN: 'MainAdmin', // organises the system only — no own requests
   FINANCE: 'Finance',
   VENDOR: 'Vendor'
 });
@@ -19,10 +20,24 @@ export const LOGIN_ROLES = Object.freeze([
   ROLES.EMPLOYEE,
   ROLES.MANAGER,
   ROLES.BUSINESS_HEAD,
+  ROLES.CMD,
   ROLES.HR_ADMIN,
   ROLES.MAIN_ADMIN,
   ROLES.FINANCE
 ]);
+
+/** Roles that may raise travel requests / claims (everyone but Main Admin). */
+export const REQUEST_ROLES = Object.freeze(LOGIN_ROLES.filter((r) => r !== ROLES.MAIN_ADMIN));
+
+export function canRaiseRequests(role) {
+  return REQUEST_ROLES.includes(role);
+}
+
+/** Roles that approve / book other people's requests. */
+export const APPROVER_ROLES = Object.freeze([ROLES.MANAGER, ROLES.BUSINESS_HEAD, ROLES.CMD, ROLES.HR_ADMIN, ROLES.MAIN_ADMIN]);
+
+/** Approvers who also see their users' requests (CMD sees only what waits on them). */
+export const TEAM_VIEW_ROLES = Object.freeze(APPROVER_ROLES.filter((r) => r !== ROLES.CMD));
 
 /**
  * "Book on Behalf" is visible and usable by every logged-in employee.
@@ -33,7 +48,7 @@ export const LOGIN_ROLES = Object.freeze([
  * what the UI shows.
  */
 export function canBookOnBehalf(role) {
-  return LOGIN_ROLES.includes(role);
+  return REQUEST_ROLES.includes(role);
 }
 
 export function allowedBookingForOptions(role) {
@@ -51,15 +66,15 @@ export const GROUP_MAX_COMPANIONS = 10;
  */
 export function allowedGroupApproverRoles() {
   // ...plus anyone who is a Reporting Manager (checked by the backend search).
-  return [ROLES.BUSINESS_HEAD, ROLES.MAIN_ADMIN];
+  return [ROLES.BUSINESS_HEAD, ROLES.CMD];
 }
 
 /**
  * Roles selectable as the target employee of an "On Behalf Of"
- * booking — "MD" (MainAdmin) and "Business Head" (BusinessHead) only.
+ * booking — "CMD" and "Business Head" (BusinessHead) only.
  */
 export function allowedOnBehalfTargetRoles() {
-  return [ROLES.MAIN_ADMIN, ROLES.BUSINESS_HEAD];
+  return [ROLES.CMD, ROLES.BUSINESS_HEAD];
 }
 
 /**
@@ -68,8 +83,9 @@ export function allowedOnBehalfTargetRoles() {
  */
 export const ROLE_LABELS = Object.freeze({
   [ROLES.EMPLOYEE]: 'Employee',
-  [ROLES.MANAGER]: 'Manager',
+  [ROLES.MANAGER]: 'Reporting Manager',
   [ROLES.BUSINESS_HEAD]: 'Business Head',
+  [ROLES.CMD]: 'CMD',
   [ROLES.HR_ADMIN]: 'Admin / HR',
   [ROLES.MAIN_ADMIN]: 'Main Admin',
   [ROLES.FINANCE]: 'Finance',
@@ -78,9 +94,11 @@ export const ROLE_LABELS = Object.freeze({
 
 // Approval Workflow steps (backend/utils/approvalWorkflow.js).
 export const WORKFLOW_ROLE_LABELS = Object.freeze({
-  HRAdmin: 'Admin / HR',
+  HRAdmin: 'Admin / HR - Booking',
+  HROptions: 'Admin / HR - Travel Options',
   Manager: 'Reporting Manager',
   BusinessHead: 'Business Head',
+  CMD: 'CMD',
   SpecificUser: 'Specific Approver',
   MainAdmin: 'Main Admin'
 });

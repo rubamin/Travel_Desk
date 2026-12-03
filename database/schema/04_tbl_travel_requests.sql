@@ -38,6 +38,9 @@ CREATE TABLE tbl_travel_requests (
     attachment_path VARCHAR(255) NULL, -- legacy single-file column; see tbl_attachments for the current multi-file model
     -- Step 1 remarks: mandatory for On Behalf Of / Visitor bookings.
     remarks NVARCHAR(500) NULL,
+    -- Reason & Purpose of Travel: mandatory on every submission
+    -- (database/scripts/045_travel_purpose.sql). NULL on old rows / drafts.
+    travel_purpose NVARCHAR(1000) NULL,
     -- Resolved HOD approver at submission time (from the requester's/
     -- target employee's hod_id). Snapshotted here so the "Approval
     -- Route" panel and downstream approval logic don't have to re-walk

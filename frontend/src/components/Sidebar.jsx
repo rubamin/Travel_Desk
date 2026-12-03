@@ -9,17 +9,20 @@ import { NavLink } from 'react-router-dom';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 
 // Role strings here are the canonical RBAC values from
-// src/utils/rbac.js (Employee, BusinessHead, HRAdmin, MainAdmin, Finance).
+// src/utils/rbac.js (Employee, Manager, BusinessHead, CMD, HRAdmin, MainAdmin, Finance).
 // `managers: true` links are also shown to anyone who is a Reporting
 // Manager (someone reports to them), whatever their role.
-const ALL_ROLES = ['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance'];
+const ALL_ROLES = ['Employee', 'Manager', 'BusinessHead', 'CMD', 'HRAdmin', 'MainAdmin', 'Finance'];
+// Main Admin only organises the system: no Travel Request of its own.
+const REQUEST_ROLES = ALL_ROLES.filter((r) => r !== 'MainAdmin');
 const NAV_LINKS = [
   { label: 'Dashboard', path: '/', icon: LayoutDashboard, roles: ALL_ROLES },
-  { label: 'Travel Request', path: '/travel-request', icon: Plane, roles: ALL_ROLES },
-  { label: 'My Requests', path: '/requests', icon: ListChecks, roles: ALL_ROLES },
+  { label: 'Travel Request', path: '/travel-request', icon: Plane, roles: REQUEST_ROLES },
+  { label: 'My Requests', path: '/requests', icon: ListChecks, roles: REQUEST_ROLES },
+  { label: 'All Requests', path: '/requests', icon: ListChecks, roles: ['MainAdmin'] },
   // Hidden while the expense module is off (utils/features.js).
   ...(EXPENSE_MODULE_ENABLED ? [{ label: 'Finance Claims', path: '/finance/claims', icon: Wallet, roles: ['Finance', 'MainAdmin'] }] : []),
-  { label: 'Approvals', path: '/approvals', icon: CheckCircle2, roles: ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'], managers: true },
+  { label: 'Approvals', path: '/approvals', icon: CheckCircle2, roles: ['Manager', 'BusinessHead', 'CMD', 'HRAdmin', 'MainAdmin'], managers: true },
   { label: 'Admin Routing', path: '/admin-routing', icon: Route, roles: ['HRAdmin', 'MainAdmin'] },
   { label: 'Booking Management', path: '/booking-management', icon: ClipboardCheck, roles: ['HRAdmin', 'MainAdmin'] },
   // Optional local-only UAT kit (frontend/src/uat is gitignored): shown only where that folder exists.

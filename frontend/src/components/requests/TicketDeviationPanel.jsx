@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, formatTime, formatDateTime } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 import TableFooter from '../common/TableFooter';
@@ -47,7 +47,8 @@ const TicketDeviationPanel = () => {
     request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name,
     booking: (r) => `${r.item_label || r.service_type || ''} ${r.uploaded_by_name || ''}`,
     amount: (r) => r.amount, limit: (r) => r.policy_cap, reason: (r) => r.deviation_reason,
-    step: (r) => r.deviation_level_label, trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+    step: (r) => r.deviation_level_label, trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`,
+    created_on: (r) => formatDateTime(r.request_created_at, '')
   });
 
   return (
@@ -60,8 +61,8 @@ const TicketDeviationPanel = () => {
           <div className="table-responsive">
             <table className="table table-sm align-middle mb-0">
               <thead>
-                <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>Booking</th><th>Amount</th><th>Limit</th><th>Reason</th><th>Step</th><th>Trip</th><th></th></tr>
-                <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'booking' }, { key: 'amount' }, { key: 'limit' }, { key: 'reason' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
+                <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>Booking</th><th>Amount</th><th>Limit</th><th>Reason</th><th>Step</th><th>Trip</th><th>Created On</th><th></th></tr>
+                <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'booking' }, { key: 'amount' }, { key: 'limit' }, { key: 'reason' }, { key: 'step' }, { key: 'trip' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {shownRows.map((r, index) => (
@@ -78,6 +79,7 @@ const TicketDeviationPanel = () => {
                     <td className="small" style={{ maxWidth: 240 }}>{r.deviation_reason}</td>
                     <td className="small">{r.deviation_level_label}</td>
                     <td className="small">{r.from_city} → {r.to_city}<div className="text-muted">{formatDate(r.trip_start_date)} – {formatDate(r.trip_end_date)}</div></td>
+                    <td className="small text-nowrap">{formatDate(r.request_created_at)}{r.request_created_at && <div className="text-muted">{formatTime(r.request_created_at)}</div>}</td>
                     <td style={{ minWidth: 220 }}>
                       <input
                         className="form-control form-control-sm mb-1"

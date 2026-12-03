@@ -44,9 +44,10 @@ function isDevLogEnabled() {
   return process.env.MAIL_DEV_LOG === 'true';
 }
 
-function logEmail({ to, subject, html, text }, reason) {
+function logEmail({ to, cc, subject, html, text }, reason) {
   console.log(`--- [mailer] ${reason}, logging email instead ---`);
   console.log(`To: ${to}`);
+  if (cc && [].concat(cc).length) console.log(`CC: ${[].concat(cc).join(', ')}`);
   console.log(`Subject: ${subject}`);
   console.log(text || html);
   console.log('------------------------------------------------------------');
@@ -110,11 +111,14 @@ function getRedirectAddress() {
 
 const escapeHtml = (value) => String(value).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-function applyRedirect({ to, subject, html, text }) {
+function applyRedirect({ to, cc, subject, html, text }) {
   const redirectTo = getRedirectAddress();
-  if (!redirectTo) return { to, subject, html, text };
+  if (!redirectTo) return { to, cc, subject, html, text };
 
-  const original = [].concat(to || []).filter(Boolean).join(', ') || '(no recipient)';
+  // CC addresses are not sent while redirecting; they are named in the note instead.
+  const ccList = [].concat(cc || []).filter(Boolean);
+  const original = ([].concat(to || []).filter(Boolean).join(', ') || '(no recipient)')
+    + (ccList.length ? ` (CC: ${ccList.join(', ')})` : '');
   const note = `UAT: this e-mail was meant for ${original} — redirected to ${redirectTo}.`;
   const banner = `<div style="background:#fff3cd;border:1px solid #ffe08a;color:#664d03;padding:10px 14px;margin:0 0 12px;font:14px Arial,sans-serif;">
     <strong>UAT</strong> — this e-mail was meant for <strong>${escapeHtml(original)}</strong> (redirected to ${escapeHtml(redirectTo)}).</div>`;
@@ -139,10 +143,10 @@ function applyRedirect({ to, subject, html, text }) {
  */
 async function sendMail(message) {
   const { required = false } = message;
-  const { to, subject, html, text } = applyRedirect(message);
+  const { to, cc, subject, html, text } = applyRedirect(message);
 
   if (isDevLogEnabled()) {
-    return logEmail({ to, subject, html, text }, 'MAIL_DEV_LOG=true');
+    return logEmail({ to, cc, subject, html, text }, 'MAIL_DEV_LOG=true');
   }
 
   const transport = getTransport();
@@ -151,12 +155,13 @@ async function sendMail(message) {
     if (required) {
       throw new Error(SMTP_NOT_CONFIGURED_MESSAGE);
     }
-    return logEmail({ to, subject, html, text }, 'SMTP not configured');
+    return logEmail({ to, cc, subject, html, text }, 'SMTP not configured');
   }
 
   await transport.sendMail({
     from: getFromAddress(),
     to,
+    ...(cc && [].concat(cc).length ? { cc } : {}),
     subject,
     html,
     text,

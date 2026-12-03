@@ -1,5 +1,6 @@
 const { sql } = require('../config/db');
 const { TODAY_IST_SQL, getDelegationForUser } = require('./mappingDelegation');
+const { mappingPeopleReady } = require('./mappingMembers');
 
 /**
  * "My Leave" (database/scripts/033 — tbl_user_leaves).
@@ -126,8 +127,13 @@ async function listMyLeaves(pool, user) {
     ORDER BY from_date DESC, leave_id DESC
   `)).recordset;
 
+  // Primary of a mapping, or (044) one of its other Responsible Persons.
+  const alsoOther = (await mappingPeopleReady(pool)) ? `
+    UNION ALL SELECT TOP 1 1 FROM tbl_hr_mapping_users mu
+    INNER JOIN tbl_hr_admin_service_mapping m ON m.mapping_id = mu.mapping_id AND m.is_active = 1
+    WHERE mu.user_id = @userId` : '';
   const mapped = (await pool.request().input('userId', sql.Int, user.userId).query(`
-    SELECT TOP 1 1 AS x FROM tbl_hr_admin_service_mapping WHERE user_id = @userId AND is_active = 1
+    SELECT TOP 1 1 AS x FROM tbl_hr_admin_service_mapping WHERE user_id = @userId AND is_active = 1${alsoOther}
   `)).recordset.length > 0;
 
   const rows = [];

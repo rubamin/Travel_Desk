@@ -346,14 +346,14 @@ function sampleValues(key) {
  * `required: true` throws when the e-mail can't be sent.
  * A template the Main Admin stopped is not sent ({ stopped: true }).
  */
-async function sendTemplatedEmail(key, { to, vars, required = false }) {
+async function sendTemplatedEmail(key, { to, cc, vars, required = false }) {
   const current = await getTemplate(key);
   if (!current.isEnabled) {
     console.log(`[email templates] "${key}" is stopped by the Main Admin - not sent to ${to}.`);
     return { delivered: false, simulated: false, stopped: true };
   }
   const rendered = await renderTemplate(key, vars);
-  return sendMail({ to, required, ...rendered });
+  return sendMail({ to, cc, required, ...rendered });
 }
 
 /** Stop / start an e-mail. Throws for the sign-in e-mails, which can't be stopped. */

@@ -20,7 +20,15 @@ const ROLES = Object.freeze({
   // Admin there). Same rights as Employee, plus the Approvals inbox.
   MANAGER: 'Manager',
   BUSINESS_HEAD: 'BusinessHead',
+  // CMD (Chairman & Managing Director): the top executive. Books travel
+  // like anyone else, can be a Reporting Manager, a Group Booking
+  // approver and an "On Behalf Of" target. Sees ONLY their own trips and
+  // what is waiting on their approval right now — no team view, no reports.
+  CMD: 'CMD',
   HR_ADMIN: 'HRAdmin',
+  // Main Admin: system administrator ONLY — sets up masters, mappings,
+  // workflows, templates. Never raises travel requests / drafts /
+  // expense claims (see canRaiseRequests) and is never a traveler.
   MAIN_ADMIN: 'MainAdmin',
   // Finance: verifies manager-approved expense claims and records the
   // payment (settlement). Finance users are employees too, so they can
@@ -35,10 +43,23 @@ const LOGIN_ROLES = Object.freeze([
   ROLES.EMPLOYEE,
   ROLES.MANAGER,
   ROLES.BUSINESS_HEAD,
+  ROLES.CMD,
   ROLES.HR_ADMIN,
   ROLES.MAIN_ADMIN,
   ROLES.FINANCE
 ]);
+
+// Roles that may raise their own travel requests / drafts / expense
+// claims. Main Admin is left out: it only organises the system.
+const REQUEST_ROLES = Object.freeze(LOGIN_ROLES.filter((r) => r !== ROLES.MAIN_ADMIN));
+
+/** True when this role may create / submit travel requests. */
+function canRaiseRequests(role) {
+  return REQUEST_ROLES.includes(role);
+}
+
+// Roles that may be chosen as somebody's Reporting Manager.
+const MANAGER_ROLES = Object.freeze([ROLES.MANAGER, ROLES.BUSINESS_HEAD, ROLES.CMD]);
 
 /**
  * Business rule (updated): "Book on Behalf" (booking_for = "On Behalf
@@ -58,19 +79,19 @@ const LOGIN_ROLES = Object.freeze([
  * @returns {boolean}
  */
 function canBookOnBehalf(role) {
-  return LOGIN_ROLES.includes(role);
+  return REQUEST_ROLES.includes(role);
 }
 
 /**
  * Roles that may be selected as the TARGET employee of an "On Behalf
  * Of" booking (i.e. the traveler the request is actually for). Per the
- * business rule, this is restricted to "MD" (MainAdmin) and "Business
+ * business rule, this is restricted to "CMD" and "Business
  * Head" (BusinessHead) — everyone may open the picker, but only these
  * roles show up in its results.
  * @returns {string[]}
  */
 function allowedOnBehalfTargetRoles() {
-  return [ROLES.MAIN_ADMIN, ROLES.BUSINESS_HEAD];
+  return [ROLES.CMD, ROLES.BUSINESS_HEAD];
 }
 
 /**
@@ -94,24 +115,26 @@ const GROUP_MAX_COMPANIONS = 10;
 
 /**
  * Group Booking: the requester MUST pick the approver themself (it is
- * never auto-routed). Can be picked: a Business Head, MD (MainAdmin),
+ * never auto-routed). Can be picked: a Business Head, CMD,
  * or anyone who is a Reporting Manager (has at least one active
  * reportee) — see GROUP_APPROVER_SQL.
  * @returns {string[]}
  */
 function allowedGroupApproverRoles() {
-  return [ROLES.BUSINESS_HEAD, ROLES.MAIN_ADMIN];
+  return [ROLES.BUSINESS_HEAD, ROLES.CMD];
 }
 
 /** SQL condition (on employee alias `e`) for "may be picked as a Group Booking approver". */
-const GROUP_APPROVER_SQL = (alias = 'e') => `(${alias}.role IN ('Manager', 'BusinessHead', 'MainAdmin')
-  OR EXISTS (SELECT 1 FROM tbl_employees rpt WHERE rpt.reporting_manager_id = ${alias}.id AND rpt.is_active = 1))`;
+// Main Admin is never an approver here (it only organises the system).
+const GROUP_APPROVER_SQL = (alias = 'e') => `(${alias}.role <> 'MainAdmin' AND (${alias}.role IN ('Manager', 'BusinessHead', 'CMD')
+  OR EXISTS (SELECT 1 FROM tbl_employees rpt WHERE rpt.reporting_manager_id = ${alias}.id AND rpt.is_active = 1)))`;
 
 // Display names (match frontend/src/utils/rbac.js ROLE_LABELS).
 const ROLE_LABELS = Object.freeze({
   [ROLES.EMPLOYEE]: 'Employee',
-  [ROLES.MANAGER]: 'Manager',
+  [ROLES.MANAGER]: 'Reporting Manager',
   [ROLES.BUSINESS_HEAD]: 'Business Head',
+  [ROLES.CMD]: 'CMD',
   [ROLES.HR_ADMIN]: 'Admin / HR',
   [ROLES.MAIN_ADMIN]: 'Main Admin',
   [ROLES.FINANCE]: 'Finance'
@@ -123,10 +146,16 @@ const ROLE_ALIASES = Object.freeze({
   hr: ROLES.HR_ADMIN,
   admin: ROLES.HR_ADMIN,
   adminhr: ROLES.HR_ADMIN,
-  md: ROLES.MAIN_ADMIN,
+  mainadmin: ROLES.MAIN_ADMIN,
+  superadmin: ROLES.MAIN_ADMIN,
+  md: ROLES.CMD,
+  chairman: ROLES.CMD,
+  chairmanmanagingdirector: ROLES.CMD,
   bh: ROLES.BUSINESS_HEAD,
+  manager: ROLES.MANAGER,
   reportingmanager: ROLES.MANAGER,
-  rm: ROLES.MANAGER
+  rm: ROLES.MANAGER,
+  user: ROLES.EMPLOYEE
 });
 
 const roleKey = (value) => String(value || '').toLowerCase().replace(/[^a-z]/g, '');
@@ -159,6 +188,9 @@ module.exports = {
   assignableRoles,
   ROLES,
   LOGIN_ROLES,
+  REQUEST_ROLES,
+  MANAGER_ROLES,
+  canRaiseRequests,
   canBookOnBehalf,
   allowedBookingForOptions,
   allowedOnBehalfTargetRoles,

@@ -7,6 +7,7 @@ import { useColumnFilters } from '../components/common/ColumnFilters';
 import TableFooter from '../components/common/TableFooter';
 import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
+import { TEAM_VIEW_ROLES, canRaiseRequests } from '../utils/rbac';
 
 // Statuses that can't happen while the expense module is off.
 const HIDDEN_STATUSES = EXPENSE_MODULE_ENABLED ? [] : ['Expense Pending', 'Finance Approved', 'Settled'];
@@ -15,18 +16,21 @@ const PAGE_SIZE = 10;
 
 const SCOPES = [
   { key: 'all', label: 'All Visible to Me' },
-  { key: 'mine', label: 'My Requests' },
+  { key: 'mine', label: 'My Requests', ownTrips: true },
   { key: 'pending', label: 'Pending My Action' },
-  { key: 'completed-mine', label: 'My Completed' },
+  { key: 'completed-mine', label: 'My Completed', ownTrips: true },
   // Approvers: their users' completed trips.
-  { key: 'completed-team', label: "Completed Users' Requests", roles: ['Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin'] }
+  { key: 'completed-team', label: "Completed Users' Requests", roles: TEAM_VIEW_ROLES }
 ];
 
 const RequestList = () => {
   const { role } = useAuth();
   const [searchParams] = useSearchParams();
+  // Main Admin has no trips of its own: it sees all requests instead.
+  const ownTrips = canRaiseRequests(role);
   // Old links: ?scope=completed -> My Completed.
-  const [scope, setScope] = useState(searchParams.get('scope') === 'completed' ? 'completed-mine' : (searchParams.get('scope') || 'mine'));
+  const requestedScope = searchParams.get('scope') === 'completed' ? 'completed-mine' : (searchParams.get('scope') || (ownTrips ? 'mine' : 'all'));
+  const [scope, setScope] = useState(!ownTrips && ['mine', 'completed-mine'].includes(requestedScope) ? 'all' : requestedScope);
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [status, setStatus] = useState(searchParams.get('status') || '');
   const [page, setPage] = useState(1);
@@ -79,11 +83,11 @@ const RequestList = () => {
           <h2 className="fw-bold mb-1">Travel Requests</h2>
           <p className="text-muted mb-0">{role === 'MainAdmin' ? 'All requests across the organization.' : 'Requests relevant to you.'}</p>
         </div>
-        <Link to="/travel-request" className="btn btn-primary">+ Book Travel</Link>
+        {ownTrips && <Link to="/travel-request" className="btn btn-primary">+ Book Travel</Link>}
       </div>
 
       <ul className="nav nav-pills mb-3">
-        {SCOPES.filter((s) => !s.roles || s.roles.includes(role)).map((s) => (
+        {SCOPES.filter((s) => (!s.roles || s.roles.includes(role)) && (ownTrips || !s.ownTrips)).map((s) => (
           <li className="nav-item" key={s.key}>
             <button
               className={`nav-link ${scope === s.key ? 'active' : ''}`}

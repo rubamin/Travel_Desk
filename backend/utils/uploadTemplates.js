@@ -45,7 +45,7 @@ const policyGrades = (pool) => distinct(pool, `
  *   { column, title, values(pool) | values: [], strict }
  */
 const ROLE_LABEL_SQL = `CASE e.role WHEN 'BusinessHead' THEN 'Business Head' WHEN 'HRAdmin' THEN 'Admin / HR'
-  WHEN 'MainAdmin' THEN 'Main Admin' ELSE e.role END`;
+  WHEN 'MainAdmin' THEN 'Main Admin' WHEN 'Manager' THEN 'Reporting Manager' ELSE e.role END`;
 
 const TEMPLATES = {
   employees: {

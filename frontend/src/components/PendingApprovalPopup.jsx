@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { routeText } from '../utils/requestRoute';
+import { formatDateTime } from '../utils/dateFormat';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { rupees } from '../utils/currency';
@@ -99,7 +100,7 @@ const PendingApprovalPopup = () => {
                   <div className="table-responsive">
                     <table className="table table-sm align-middle mb-0">
                       <thead>
-                        <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Total Amount (including GST + Services)</th><th>Policy limit</th><th /></tr>
+                        <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Total Amount (including GST + Services)</th><th>Policy limit</th><th>Created On</th><th /></tr>
                       </thead>
                       <tbody>
                         {deviations.map((d, index) => (
@@ -110,6 +111,7 @@ const PendingApprovalPopup = () => {
                             <td>{d.service}</td>
                             <td className="fw-semibold text-danger">{rupees(d.amount_gst_inclusive)}</td>
                             <td>{rupees(d.policy_cap)}</td>
+                            <td className="small text-nowrap">{formatDateTime(d.request_created_at)}</td>
                             <td className="text-end">
                               <button type="button" className="btn btn-sm btn-warning" onClick={() => go(`/hr/requests/${d.request_id}/quotations`)}>Review</button>
                             </td>
@@ -132,6 +134,7 @@ const PendingApprovalPopup = () => {
                         <span>
                           <strong>#{t.request_id}</strong> {t.traveler_name || '—'} — {t.item_label || t.service_type}:{' '}
                           <span className="fw-semibold text-danger">{rupees(t.amount)}</span> (limit {rupees(t.policy_cap)})
+                          {t.request_created_at && <div className="small text-muted">Created on {formatDateTime(t.request_created_at)}</div>}
                         </span>
                         <button type="button" className="btn btn-sm btn-warning" onClick={() => go('/approvals')}>Review</button>
                       </li>
@@ -148,6 +151,8 @@ const PendingApprovalPopup = () => {
                       <li key={r.request_id} className="list-group-item d-flex justify-content-between align-items-center">
                         <span>
                           <strong>#{r.request_id}</strong> {r.requester_name || r.requester_code} — {routeText(r)}
+                          {r.created_at && <div className="small text-muted">Created on {formatDateTime(r.created_at)}</div>}
+                          {r.travel_purpose && <div className="small text-muted text-truncate" style={{ maxWidth: 420 }} title={r.travel_purpose}>Purpose: {r.travel_purpose}</div>}
                         </span>
                         <button type="button" className="btn btn-sm btn-primary" onClick={() => go(`/requests/${r.request_id}`)}>Open</button>
                       </li>

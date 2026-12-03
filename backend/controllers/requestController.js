@@ -1,6 +1,6 @@
 const { sql, connectDB } = require('../config/db');
 const { columnFilterSql } = require('../utils/columnFilters');
-const { canBookOnBehalf, GROUP_MAX_COMPANIONS } = require('../utils/rbac');
+const { canBookOnBehalf, GROUP_MAX_COMPANIONS, ROLES } = require('../utils/rbac');
 const { isEditableStatus } = require('../utils/requestStatus');
 const { writeAuditLog } = require('../utils/auditLog');
 const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../utils/pagination');
@@ -12,7 +12,8 @@ const { findProfitCenter, notInOrgMasterMessage } = require('../utils/orgLookup'
 const { startApprovalWorkflow, roleLabel, resolveGroupApprovers } = require('../utils/approvalWorkflow');
 const { financeMatchSql } = require('../utils/financeAccess');
 const {
-  getHandledServices, handles, journeyServiceOf, HR_ADMIN_MATCH_EXISTS, HR_SCOPE_COLUMNS, maskRowsForHr
+  getHandledServices, handles, journeyServiceOf, HR_ADMIN_MATCH_EXISTS, HR_SCOPE_COLUMNS, maskRowsForHr,
+  HR_CC_MATCH_EXISTS, getViewableServices,
 } = require('../utils/hrAccess');
 const { describeHistoryEntry } = require('../utils/historyFormat');
 
@@ -45,7 +46,10 @@ const STATUS_DISPLAY_SQL = `
     CASE WHEN tr.status = 'Pending Manager' AND EXISTS (
       SELECT 1 FROM tbl_employees cmd WHERE cmd.id = tr.approver_user_id AND ${CMD_DESIGNATION_SQL('cmd')}
     ) THEN 'Pending CMD'
+    WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'CMD' THEN 'Pending CMD'
     WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'BusinessHead' THEN 'Pending Business Head'
+    WHEN tr.status = 'Pending HR' AND tr.current_approval_level = 'HROptions' AND tr.options_status = 'Shared' THEN 'Options Shared - Awaiting Selection'
+    WHEN tr.status = 'Pending HR' AND tr.current_approval_level = 'HROptions' THEN 'Pending HR - Travel Options'
     WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'SpecificUser' THEN 'Pending Specific Approver'
     -- Admin / HR only wrote remarks (no ticket file at all): everyone sees "Remarks Added".
     WHEN tr.status = 'Ticket Uploaded'
@@ -60,7 +64,7 @@ const BASE_SELECT = `
     tr.target_employee_code, tgt.employee_name AS target_employee_name,
     tr.visitor_name, tr.visitor_mobile, tr.trip_mode, tr.flight_scope, tr.trip_type,
     tr.from_city, tr.to_city, tr.departure_datetime, tr.arrival_datetime, tr.profit_center,
-    tr.status, tr.hotel_required, tr.budget_amount, tr.business_justification,
+    tr.status, tr.hotel_required, tr.budget_amount, tr.business_justification, tr.travel_purpose,
     tr.attachment_path, tr.policy_deviation, tr.special_requirement,
     tr.special_requirement_amount, tr.trip_start_date, tr.trip_end_date, tr.car_required, tr.created_at,
     tr.approver_user_id, tr.current_approval_level,
@@ -165,6 +169,19 @@ const ASSIGNED_APPROVER_MATCH = `
 `;
 // Requests I approve as someone's Reporting Manager (any role).
 const MANAGER_PENDING = `(tr.status = 'Pending Manager' AND ${ASSIGNED_APPROVER_MATCH})`;
+// Travel options shared by Admin / HR: waiting on the traveler / requester to pick one.
+const OPTIONS_WAITING_ME = "(tr.options_status = 'Shared' AND (tr.requester_code = @me OR tr.target_employee_code = @me))";
+
+// CMD sees ONLY what is waiting on them right now: the request's open
+// approval step is theirs, or a quotation / ticket policy deviation is
+// currently with them. Once they act, it drops out of their view.
+const CMD_AWAITING_ME = `(
+  (tr.status = 'Pending Manager' AND tr.approver_user_id = @userId)
+  OR EXISTS (SELECT 1 FROM tbl_quotations cq WHERE cq.request_id = tr.request_id
+             AND cq.quote_status = 'Pending BH Approval' AND cq.deviation_approver_user_id = @userId)
+  OR EXISTS (SELECT 1 FROM tbl_tickets ct WHERE ct.request_id = tr.request_id
+             AND ct.deviation_status = 'Pending' AND ct.deviation_approver_user_id = @userId)
+)`;
 
 // Anyone named on one of the request's approval workflow steps keeps
 // seeing it after their step (approver_user_id moves on to the next one).
@@ -216,18 +233,22 @@ function buildWhereClause({ role, scope }) {
       case 'HRAdmin':
         // Pending HR: not once this HR has booked + approved their part
         // (the step stays open until every service's HR has).
-        return `((tr.status = 'Pending HR' AND ${HR_ADMIN_MATCH_EXISTS} AND ${HR_PART_NOT_APPROVED}) OR ${MANAGER_PENDING})`;
+        return `((tr.status = 'Pending HR' AND ${HR_ADMIN_MATCH_EXISTS} AND ${HR_PART_NOT_APPROVED}) OR ${MANAGER_PENDING} OR ${OPTIONS_WAITING_ME})`;
+      case 'CMD':
+        return `(${CMD_AWAITING_ME} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
       case 'BusinessHead':
         // Only what is waiting on THEM (their workflow step), like everyone else.
-        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me))`;
+        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
       case 'MainAdmin':
         return "tr.status NOT IN ('Rejected', 'Closed', 'Settled', 'Draft')";
       default: // Employee / Finance: requests waiting on THEM — as approver, or their own sent back
-        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me))`;
+        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
     }
   }
 
   // No scope = "all visible to me" for the general list page.
+  // CC users of an Admin / HR mapping: view only (utils/hrAccess.js).
+  const CC_VISIBLE = `(${HR_CC_MATCH_EXISTS} AND ${HR_VISIBLE_STATUS} AND NOT ${MANAGER_REJECTED_EXISTS})`;
   switch (role) {
     case 'MainAdmin':
       return '1 = 1';
@@ -236,12 +257,15 @@ function buildWhereClause({ role, scope }) {
       // the Reporting Manager has cleared their stage — still pending with
       // the manager, or rejected by them, must NOT show up here. Their own personal
       // requests (as requester/target) are unaffected by that rule.
-      return `((${HR_ADMIN_MATCH_EXISTS} AND ${HR_VISIBLE_STATUS} AND NOT ${MANAGER_REJECTED_EXISTS}) OR tr.requester_code = @me OR tr.target_employee_code = @me OR tr.approver_user_id = @userId OR req.reporting_manager_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
+      return `((${HR_ADMIN_MATCH_EXISTS} AND ${HR_VISIBLE_STATUS} AND NOT ${MANAGER_REJECTED_EXISTS}) OR tr.requester_code = @me OR tr.target_employee_code = @me OR tr.approver_user_id = @userId OR req.reporting_manager_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS} OR ${CC_VISIBLE})`;
+    case 'CMD':
+      // Own trips + only what is waiting on the CMD right now (no team view).
+      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR ${CMD_AWAITING_ME})`;
     case 'BusinessHead':
-      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.business_head_id = @userId OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
+      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.business_head_id = @userId OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS} OR ${CC_VISIBLE})`;
     default:
       // Employee / Finance: own trips + trips of the people who report to them.
-      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS})`;
+      return `(tr.requester_code = @me OR tr.target_employee_code = @me OR req.reporting_manager_id = @userId OR tr.approver_user_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS} OR ${CC_VISIBLE})`;
   }
 }
 
@@ -272,6 +296,8 @@ const REQUEST_FILTER_COLUMNS = {
   mode: "COALESCE(tr.trip_mode, '') + ' ' + COALESCE(tr.flight_scope, '')",
   trip_dates: "CONVERT(VARCHAR(10), COALESCE(tr.trip_start_date, tr.departure_datetime), 105) + ' ' + CONVERT(VARCHAR(10), tr.trip_end_date, 105)",
   profit_center: 'tr.profit_center',
+  // Created On: filtered on the India-time date (dd-mm-yyyy).
+  created_on: 'CONVERT(VARCHAR(10), DATEADD(MINUTE, 330, tr.created_at), 105)',
   status: { sql: 'tr.status', exact: true }
 };
 
@@ -451,6 +477,15 @@ async function canUserViewRequest(pool, user, travelRequest) {
     return true;
   }
 
+  // CMD: only a request that is waiting on them right now.
+  if (user.role === ROLES.CMD) {
+    const cmdResult = await pool.request()
+      .input('id', sql.Int, travelRequest.request_id)
+      .input('userId', sql.Int, user.userId)
+      .query(`SELECT TOP 1 1 AS ok FROM tbl_travel_requests tr WHERE tr.request_id = @id AND ${CMD_AWAITING_ME}`);
+    return cmdResult.recordset.length > 0;
+  }
+
   const visibilityResult = await pool.request()
     .input('id', sql.Int, travelRequest.request_id)
     .input('userId', sql.Int, user.userId)
@@ -459,14 +494,15 @@ async function canUserViewRequest(pool, user, travelRequest) {
       SELECT
         CASE WHEN req.reporting_manager_id = @userId OR req.business_head_id = @userId OR tr.approver_user_id = @userId
                   OR tgt.reporting_manager_id = @userId OR ${WORKFLOW_PARTICIPANT_EXISTS} THEN 1 ELSE 0 END AS is_manager,
-        CASE WHEN ${HR_ADMIN_MATCH_EXISTS} THEN 1 ELSE 0 END AS is_hr_admin_match
+        CASE WHEN ${HR_ADMIN_MATCH_EXISTS} THEN 1 ELSE 0 END AS is_hr_admin_match,
+        CASE WHEN ${HR_CC_MATCH_EXISTS} THEN 1 ELSE 0 END AS is_mapping_cc
       FROM tr_ext tr
       LEFT JOIN tbl_employees req ON req.employee_code = tr.requester_code
       LEFT JOIN tbl_employees tgt ON tgt.employee_code = tr.target_employee_code
       WHERE tr.request_id = @id
     `);
   const row = visibilityResult.recordset[0];
-  if (row && (row.is_manager || row.is_hr_admin_match)) return true;
+  if (row && (row.is_manager || row.is_hr_admin_match || row.is_mapping_cc)) return true;
 
   // Finance: any request with a submitted expense claim for a profit
   // center they handle (same rule as the Finance queue).
@@ -591,7 +627,7 @@ const getRequestById = async (req, res) => {
       || travelRequest.approver_user_id === req.user.userId
       || approvalLogResult.recordset.some((a) => !a.claim_id && a.approver_code === req.user.employeeId);
     if (req.user.role === 'HRAdmin' && !isOwnTrip) {
-      const services = await getHandledServices(req.user, Number(id));
+      const services = await getViewableServices(req.user, Number(id));
       if (!handles(services, journeyService)) legs = [];
       if (!handles(services, 'Hotel')) hotels = [];
       if (!handles(services, 'Car')) {
@@ -746,6 +782,7 @@ function bindRequestFields(request, body) {
   request.input('hotel_required', sql.Bit, hotel_required ? 1 : 0);
   request.input('gift_required', sql.Bit, gift_required ? 1 : 0);
   request.input('business_justification', sql.NVarChar(sql.MAX), business_justification || null);
+  request.input('travel_purpose', sql.NVarChar(1000), String(body.travel_purpose || '').trim().slice(0, 1000) || null);
   request.input('trip_start_date', sql.Date, body.trip_start_date ? toDateOnly(body.trip_start_date) : null);
   request.input('trip_end_date', sql.Date, body.trip_end_date ? toDateOnly(body.trip_end_date) : null);
   request.input('attachment_path', sql.NVarChar, attachment_path || null);
@@ -1019,6 +1056,7 @@ async function resolveGroupMembersAndApprover(pool, payload, requesterUserId) {
       const profile = await getEmployeeProfileById(pool, member.employee_id);
       if (!profile || !profile.is_active) return { error: `${label}: employee not found or inactive.` };
       if (profile.id === Number(requesterUserId)) return { error: `${label}: you are already in the group as the requester.` };
+      if (profile.role === ROLES.MAIN_ADMIN) return { error: `${label}: the Main Admin account cannot travel — pick another employee.` };
       travelerIds.add(profile.id);
       resolvedMembers.push({
         member_type: 'Employee',
@@ -1121,6 +1159,14 @@ function validateBookingPayload(payload, role) {
     return 'request_type must be Car, Train, Flight-Domestic, or Flight-International.';
   }
   // Business Justification is optional.
+  // Reason & Purpose of Travel is mandatory on every real submission
+  // (a draft may be saved without it; an edit always submits).
+  if ((!payload.isDraft || payload.edit_id) && !String(payload.travel_purpose || '').trim()) {
+    return 'Reason & Purpose of Travel is required.';
+  }
+  if (String(payload.travel_purpose || '').trim().length > 1000) {
+    return 'Reason & Purpose of Travel must be at most 1000 characters.';
+  }
 
   // International flights collect passport/visa details on their own
   // dedicated "International Flight Details" step in the UI — re-checked
@@ -1321,6 +1367,9 @@ const createTravelRequest = async (req, res) => {
       if (!targetProfile || !targetProfile.is_active) {
         return res.status(400).json({ message: 'Selected employee not found or inactive.' });
       }
+      if (targetProfile.role === ROLES.MAIN_ADMIN) {
+        return res.status(400).json({ message: 'The Main Admin account cannot travel — pick another employee.' });
+      }
       target_employee_code = targetProfile.employee_code;
       approverEmployeeId = targetProfile.id;
     }
@@ -1459,6 +1508,7 @@ const createTravelRequest = async (req, res) => {
       insertRequest.input('gift_required', sql.Bit, payload.gift_required ? 1 : 0);
       insertRequest.input('business_justification', sql.NVarChar(sql.MAX), businessJustification);
       insertRequest.input('remarks', sql.NVarChar, payload.remarks || null);
+      insertRequest.input('travel_purpose', sql.NVarChar(1000), String(payload.travel_purpose || '').trim().slice(0, 1000) || null);
       insertRequest.input('approver_user_id', sql.Int, approver.userId);
       insertRequest.input('group_approver_user_id', sql.Int, payload.booking_for === 'Group' ? approver.userId : null);
       insertRequest.input('selected_business_head_id', sql.Int, selectedBusinessHeadId);
@@ -1486,7 +1536,7 @@ const createTravelRequest = async (req, res) => {
             frequent_flyer_number = @frequent_flyer_number, train_age = @train_age, booking_name_aadhaar = @booking_name_aadhaar, budget_amount = @budget_amount,
             visa_required = @visa_required, advance_required = @advance_required, passport_required = @passport_required,
             hotel_required = @hotel_required, gift_required = @gift_required,
-            business_justification = @business_justification, remarks = @remarks, approver_user_id = @approver_user_id,
+            business_justification = @business_justification, remarks = @remarks, travel_purpose = @travel_purpose, approver_user_id = @approver_user_id,
             group_approver_user_id = @group_approver_user_id, selected_business_head_id = @selected_business_head_id, policy_deviation = @policy_deviation,
             special_requirement = @special_requirement, special_requirement_amount = @special_requirement_amount, status = @status,
             trip_start_date = @trip_start_date, trip_end_date = @trip_end_date, car_required = @car_required,
@@ -1502,7 +1552,7 @@ const createTravelRequest = async (req, res) => {
             profit_center, seat_preference, meal_preference, class_preference,
             frequent_flyer_number, train_age, booking_name_aadhaar, budget_amount,
             visa_required, advance_required, passport_required, hotel_required, gift_required,
-            business_justification, remarks, approver_user_id, group_approver_user_id, selected_business_head_id, policy_deviation,
+            business_justification, remarks, travel_purpose, approver_user_id, group_approver_user_id, selected_business_head_id, policy_deviation,
             special_requirement, special_requirement_amount, status,
             trip_start_date, trip_end_date, car_required
           )
@@ -1513,7 +1563,7 @@ const createTravelRequest = async (req, res) => {
             @profit_center, @seat_preference, @meal_preference, @class_preference,
             @frequent_flyer_number, @train_age, @booking_name_aadhaar, @budget_amount,
             @visa_required, @advance_required, @passport_required, @hotel_required, @gift_required,
-            @business_justification, @remarks, @approver_user_id, @group_approver_user_id, @selected_business_head_id, @policy_deviation,
+            @business_justification, @remarks, @travel_purpose, @approver_user_id, @group_approver_user_id, @selected_business_head_id, @policy_deviation,
             @special_requirement, @special_requirement_amount, @status,
             @trip_start_date, @trip_end_date, @car_required
           )
@@ -1795,6 +1845,7 @@ const saveFormDraft = async (req, res) => {
       .input('car_required', sql.Bit, form.car_required && type !== 'Car' ? 1 : 0)
       .input('remarks', sql.NVarChar, cutText(form.remarks, 500))
       .input('business_justification', sql.NVarChar(sql.MAX), cutText(form.business_justification, 4000))
+      .input('travel_purpose', sql.NVarChar(1000), cutText(form.travel_purpose, 1000))
       .input('draft_form', sql.NVarChar(sql.MAX), json);
 
     // A save sent while the page was closing never got its ID back; the
@@ -1815,18 +1866,18 @@ const saveFormDraft = async (req, res) => {
           trip_type = @trip_type, from_city = @from_city, to_city = @to_city, departure_datetime = @departure_datetime,
           arrival_datetime = @arrival_datetime, trip_start_date = @trip_start_date, trip_end_date = @trip_end_date,
           profit_center = @profit_center, hotel_required = @hotel_required, car_required = @car_required,
-          remarks = @remarks, business_justification = @business_justification, draft_form = @draft_form
+          remarks = @remarks, business_justification = @business_justification, travel_purpose = @travel_purpose, draft_form = @draft_form
         WHERE request_id = @existingId AND status = 'Draft' AND requester_code = @requester_code
       `);
     } else {
       const ins = await r.query(`
         INSERT INTO tbl_travel_requests (booking_for, requester_code, target_employee_code, visitor_name, visitor_mobile,
           trip_mode, flight_scope, trip_type, from_city, to_city, departure_datetime, arrival_datetime, trip_start_date, trip_end_date,
-          profit_center, hotel_required, car_required, remarks, business_justification, status, draft_form)
+          profit_center, hotel_required, car_required, remarks, business_justification, travel_purpose, status, draft_form)
         OUTPUT INSERTED.request_id
         VALUES (@booking_for, @requester_code, @target_employee_code, @visitor_name, @visitor_mobile,
           @trip_mode, @flight_scope, @trip_type, @from_city, @to_city, @departure_datetime, @arrival_datetime, @trip_start_date, @trip_end_date,
-          @profit_center, @hotel_required, @car_required, @remarks, @business_justification, 'Draft', @draft_form)
+          @profit_center, @hotel_required, @car_required, @remarks, @business_justification, @travel_purpose, 'Draft', @draft_form)
       `);
       id = ins.recordset[0].request_id;
       await writeAuditLog({ requestId: id, userId: req.user.userId, action: 'Created', newValue: 'status=Draft (saved from Book Travel)' }, tx);
@@ -1940,6 +1991,7 @@ const updateTravelRequest = async (req, res) => {
         advance_required = @advance_required, passport_required = @passport_required,
         hotel_required = @hotel_required, gift_required = @gift_required,
         business_justification = @business_justification, attachment_path = @attachment_path,
+        travel_purpose = COALESCE(@travel_purpose, travel_purpose),
         trip_start_date = COALESCE(@trip_start_date, trip_start_date), trip_end_date = COALESCE(@trip_end_date, trip_end_date),
         admin_routing_location = @admin_routing_location, assigned_admin = @assigned_admin,
         status = @status

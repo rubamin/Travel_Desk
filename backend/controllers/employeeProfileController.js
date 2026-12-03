@@ -88,11 +88,12 @@ const searchEmployees = async (req, res) => {
       roles.forEach((role, index) => request.input(`role${index}`, sql.NVarChar, role));
       roleClause = `AND role IN (${roles.map((_, index) => `@role${index}`).join(', ')})`;
     } else if (purpose === 'approver') {
-      // Group approver: Business Head, MD, or anyone who is a Reporting Manager.
+      // Group approver: Business Head, CMD, or anyone who is a Reporting Manager.
       roleClause = `AND ${GROUP_APPROVER_SQL('tbl_employees')}`;
     }
     if (purpose === 'traveler' || purpose === 'approver') {
-      selfClause = 'AND id <> @selfId';
+      // Main Admin only organises the system: never a traveler / approver.
+      selfClause = "AND id <> @selfId AND role <> 'MainAdmin'";
     }
 
     const result = await request.query(`

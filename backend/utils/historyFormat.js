@@ -18,6 +18,8 @@ const LEVEL_NAMES = {
   Finance: 'Finance',
   TravelHead: 'Travel Head',
   SpecificUser: 'Specific Approver',
+  HROptions: 'Admin / HR - Travel Options',
+  CMD: 'CMD',
   MainAdmin: 'Main Admin'
 };
 

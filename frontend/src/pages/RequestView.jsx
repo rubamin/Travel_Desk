@@ -11,6 +11,7 @@ import { formatDate, formatTime, formatDateTime as formatAppDateTime } from '../
 import RequestFilesPanel from '../components/requests/RequestFilesPanel';
 import BookingDeviationList from '../components/requests/BookingDeviationList';
 import HrBookingStepPanel from '../components/requests/HrBookingStepPanel';
+import TravelOptionsPanel from '../components/requests/TravelOptionsPanel';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 import useNoAccessRedirect from '../hooks/useNoAccessRedirect';
@@ -38,6 +39,7 @@ const RequestView = () => {
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [optionsInfo, setOptionsInfo] = useState(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -50,6 +52,8 @@ const RequestView = () => {
       setTickets(ticketsResponse.data.rows);
       setDeviations(ticketsResponse.data.deviations || []);
       setTicketsHidden(Boolean(ticketsResponse.data.ticketsHidden));
+      // Travel Options step + whether vendor quotations are used for this type.
+      api.get(`/requests/${id}/options`).then((r) => setOptionsInfo(r.data)).catch(() => setOptionsInfo(null));
 
       if (EXPENSE_MODULE_ENABLED) {
         try {
@@ -137,6 +141,8 @@ const RequestView = () => {
   const seesHotels = !hrServices || hrServices.includes('Hotel');
   const seesCars = !hrServices || hrServices.includes('Car');
 
+  // Vendor quotations are switched off per request type (off for Car / Train).
+  const quotationsEnabled = optionsInfo ? optionsInfo.quotationsEnabled !== false : !['Car', 'Train'].includes(request.trip_mode);
   const showManagerPanel = request.status === 'Pending Manager' && (role === 'MainAdmin' || request.approver_user_id === user?.userId);
   // Admin / HR step: everyone sees where the booking stands; Admin / HR
   // books their part and then approves (HrBookingStepPanel).
@@ -178,8 +184,12 @@ const RequestView = () => {
           <Link to={`/requests/${id}/history`} className="btn btn-outline-secondary">Full History</Link>
           {(role === 'HRAdmin' || role === 'MainAdmin') && (
             <>
-              <Link to={`/hr/requests/${id}/send-to-vendors`} className="btn btn-outline-secondary">Send for Quotation</Link>
-              <Link to={`/hr/requests/${id}/quotations`} className="btn btn-outline-secondary">Quotations</Link>
+              {quotationsEnabled && (
+                <>
+                  <Link to={`/hr/requests/${id}/send-to-vendors`} className="btn btn-outline-secondary">Send for Quotation</Link>
+                  <Link to={`/hr/requests/${id}/quotations`} className="btn btn-outline-secondary">Quotations</Link>
+                </>
+              )}
               {request.status === 'Rejected' ? (
                 <button type="button" className="btn btn-outline-secondary" disabled title="This request is Rejected — tickets can't be uploaded">Tickets / Documents</button>
               ) : (
@@ -187,7 +197,7 @@ const RequestView = () => {
               )}
             </>
           )}
-          {role !== 'HRAdmin' && role !== 'MainAdmin' && request.approver_user_id === user?.userId && (
+          {quotationsEnabled && role !== 'HRAdmin' && role !== 'MainAdmin' && request.approver_user_id === user?.userId && (
             <Link to={`/hr/requests/${id}/quotations`} className="btn btn-outline-secondary">Quotations (View Only)</Link>
           )}
           {canSubmit && <button className="btn btn-primary" onClick={handleSubmit} disabled={busy} type="button">Submit for Approval</button>}
@@ -249,11 +259,12 @@ const RequestView = () => {
           budgetCheck={budgetCheck}
           budgetAmount={request.budget_amount}
           escalation={escalation}
-          allowEscalate={role !== 'BusinessHead' && request.current_approval_level !== 'BusinessHead'}
+          allowEscalate={!['BusinessHead', 'CMD'].includes(role) && !['BusinessHead', 'CMD'].includes(request.current_approval_level)}
         />
       </>
     );
   })()}
+      <TravelOptionsPanel requestId={id} info={optionsInfo} onChanged={load} />
   {hrStepOpen && (
         <HrBookingStepPanel
           requestId={id}
@@ -278,7 +289,7 @@ const RequestView = () => {
                   ? `${request.approver_name} (${WORKFLOW_ROLE_LABELS[request.current_approval_level] || request.current_approval_level || 'Approver'})`
                   : '—'}
               />
-            )}}
+            )}
             <DetailRow label="Requester" value={`${request.requester_name || request.requester_code} (${request.requester_code})`} />
             {request.target_employee_code && <DetailRow label="On Behalf Of" value={`${request.target_employee_name || ''} (${request.target_employee_code})`} />}
             {request.visitor_name && <DetailRow label="Visitor" value={`${request.visitor_name} (${request.visitor_mobile || '—'})`} />}
@@ -314,6 +325,11 @@ const RequestView = () => {
               <DetailRow label="Special Requirement Amount" value={request.special_requirement_amount ? `₹${Number(request.special_requirement_amount).toLocaleString('en-IN')}` : null} />
             )}
             <DetailRow label="Created" value={formatDateTime(request.created_at)} />
+          </div>
+
+          <div className="mb-2">
+            <div className="text-muted small">Reason &amp; Purpose of Travel</div>
+            <div style={{ whiteSpace: 'pre-line' }}>{request.travel_purpose || '—'}</div>
           </div>
 
           <div className="mb-2">

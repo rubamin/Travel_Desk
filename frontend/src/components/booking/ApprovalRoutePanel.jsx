@@ -16,7 +16,7 @@ import api from '../../services/api';
  * onBusinessHeadChange is given). `onPreview` gets every loaded preview.
  */
 const WorkflowRoute = ({
-  requestType, profile, isGroup, memberEmployeeIds, businessHeadId, onBusinessHeadChange, onPreview
+  requestType, profile, isGroup, memberEmployeeIds, businessHeadId, onBusinessHeadChange, onPreview, hotelRequired
 }) => {
   const [preview, setPreview] = useState(null);
   const [businessHeads, setBusinessHeads] = useState([]);
@@ -31,7 +31,9 @@ const WorkflowRoute = ({
         travelerId: profile?.id || undefined,
         bookingFor: isGroup ? 'Group' : 'Self',
         memberIds: isGroup && memberKey ? memberKey : undefined,
-        businessHeadId: isGroup && businessHeadId ? businessHeadId : undefined
+        businessHeadId: isGroup && businessHeadId ? businessHeadId : undefined,
+        // Hotel Required: the Hotel workflow's steps are added (backend mergeHotelSteps).
+        hotelRequired: hotelRequired ? 'true' : undefined
       }
     })
       .then((res) => {
@@ -43,7 +45,7 @@ const WorkflowRoute = ({
     return () => { cancelled = true; };
     // onPreview is a callback prop — not a reason to reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestType, profile?.id, isGroup, memberKey, businessHeadId]);
+  }, [requestType, profile?.id, isGroup, memberKey, businessHeadId, hotelRequired]);
 
   // Business Heads to pick from, once one is travelling.
   useEffect(() => {
@@ -145,7 +147,8 @@ const WorkflowRoute = ({
  * this exact Reporting-Manager-then-Business-Head fallback.
  */
 const ApprovalRoutePanel = ({
-  profile, requestType = null, isGroup = false, memberEmployeeIds = [], businessHeadId = null, onBusinessHeadChange = null, onPreview = null
+  profile, requestType = null, isGroup = false, memberEmployeeIds = [], businessHeadId = null, onBusinessHeadChange = null, onPreview = null,
+  hotelRequired = false
 }) => {
   if (requestType || isGroup) {
     return (
@@ -157,6 +160,7 @@ const ApprovalRoutePanel = ({
         businessHeadId={businessHeadId}
         onBusinessHeadChange={onBusinessHeadChange}
         onPreview={onPreview}
+        hotelRequired={hotelRequired}
       />
     );
   }

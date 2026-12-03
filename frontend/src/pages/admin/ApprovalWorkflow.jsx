@@ -15,11 +15,15 @@ const ApprovalWorkflow = () => {
   const [message, setMessage] = useState(null);
   // 'normal' = per request type for everyone; 'special' = for a user / post / department / role.
   const [view, setView] = useState('normal');
+  // Per request type: { quotationsEnabled }.
+  const [settings, setSettings] = useState({});
+  const [savingSetting, setSavingSetting] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const response = await api.get('/workflows');
       setWorkflows(response.data.workflows);
+      setSettings(response.data.settings || {});
       setUserNames((prev) => ({ ...prev, ...(response.data.users || {}) }));
     } catch (err) {
       setMessage({ type: 'danger', text: err.response?.data?.message || 'Could not load the approval workflows.' });
@@ -48,6 +52,20 @@ const ApprovalWorkflow = () => {
     if (isDirty && !window.confirm('You have unsaved changes for this request type. Discard them?')) return;
     setMessage(null);
     setActiveType(type);
+  };
+
+  const toggleQuotations = async (enabled) => {
+    setSavingSetting(true);
+    setMessage(null);
+    try {
+      const response = await api.put('/workflows/settings', { requestType: activeType, quotationsEnabled: enabled });
+      setSettings(response.data.settings || {});
+      setMessage({ type: 'success', text: response.data.message });
+    } catch (err) {
+      setMessage({ type: 'danger', text: err.response?.data?.message || 'Could not save the setting.' });
+    } finally {
+      setSavingSetting(false);
+    }
   };
 
   const toggleAlso = (type) => {
@@ -124,11 +142,43 @@ const ApprovalWorkflow = () => {
 
       {message && <div className={`alert alert-${message.type}`}>{message.text}</div>}
 
+      {activeType === 'Hotel' && (
+        <div className="alert alert-info py-2">
+          Hotel is booked together with a Train / Flight request. When a request has <strong>Hotel Required</strong>, these approval
+          steps are added to that request&apos;s own workflow (before Admin / HR - Booking; a step it already has is not added twice).
+          A hotel booked above the hotel policy goes to the policy deviation approvers set here.
+        </div>
+      )}
+
+      {activeType !== 'Hotel' && (
+      <div className="card border-0 shadow-sm mb-3">
+        <div className="card-body d-flex flex-wrap align-items-center gap-3">
+          <div className="form-check form-switch mb-0">
+            <input
+              className="form-check-input"
+              type="checkbox"
+              id="quotations-enabled"
+              checked={settings[activeType]?.quotationsEnabled !== false}
+              disabled={savingSetting}
+              onChange={(e) => toggleQuotations(e.target.checked)}
+            />
+            <label className="form-check-label fw-semibold" htmlFor="quotations-enabled">
+              Vendor quotations for {TYPE_LABELS[activeType]}
+            </label>
+          </div>
+          <div className="small text-muted">
+            Off = nobody (user, manager, Admin / HR) sees the quotation option on {TYPE_LABELS[activeType]} requests.
+            Saved immediately.
+          </div>
+        </div>
+      </div>
+      )}
+
       <div className="row g-3 mb-3">
         <div className="col-lg-6">
           <StepList
             title="Approval steps"
-            help="After the traveler submits, the request goes to these approvers one by one. Admin / HR is whoever is mapped to the request's service and profit center."
+            help="After the traveler submits, the request goes to these steps one by one, each to its dedicated person. Admin / HR - Travel Options: Admin / HR may share options with the traveler (who picks one) and confirms the amount; above policy, the deviation approvers below come next. Admin / HR - Booking: Admin / HR books and uploads the tickets. CMD: the employee with the CMD role."
             steps={approval}
             onChange={setApproval}
             endLabel="Ready for booking"
@@ -139,7 +189,7 @@ const ApprovalWorkflow = () => {
         <div className="col-lg-6">
           <StepList
             title="Policy deviation approvers"
-            help="When Admin / HR enters a booking amount above the traveler's travel / hotel policy limit, the booking waits for these approvers one by one before it is confirmed."
+            help="When the amount confirmed at Admin / HR - Travel Options, or the booked amount, is above the traveler's policy limit (or the grade is not eligible), these approvers must approve. An approver who already has a later step approves there, with the policy alert shown."
             steps={deviation}
             onChange={setDeviation}
             endLabel="Booking confirmed"

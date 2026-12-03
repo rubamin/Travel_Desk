@@ -8,10 +8,13 @@ export const TYPE_LABELS = {
   Car: 'Car',
   Train: 'Train',
   'Flight-Domestic': 'Flight (Domestic)',
-  'Flight-International': 'Flight (International)'
+  'Flight-International': 'Flight (International)',
+  // Added to Train / Flight requests that have Hotel Required.
+  Hotel: 'Hotel'
 };
 const SPECIFIC_USER = 'SpecificUser';
-const ROLE_OPTIONS = ['Manager', 'BusinessHead', 'HRAdmin', SPECIFIC_USER];
+// Named steps: each goes to its dedicated person (see backend utils/approvalWorkflow.js).
+const ROLE_OPTIONS = ['Manager', 'BusinessHead', 'CMD', 'HROptions', 'HRAdmin', SPECIFIC_USER];
 const MAX_STEPS = 6;
 // A Specific User step is stored as 'User:<employee id>'.
 export const USER_PREFIX = 'User:';

@@ -616,7 +616,7 @@ const listTicketDeviations = async (req, res) => {
       SELECT t.ticket_id, t.request_id, t.item_type, t.item_id, t.service_type, t.amount, t.policy_cap,
              t.deviation_reason, t.deviation_level, t.deviation_approver_user_id,
              t.hr_remarks, t.pnr_booking_id, t.uploaded_at, up.employee_name AS uploaded_by_name,
-             tr.from_city, tr.to_city, tr.trip_start_date, tr.trip_end_date,
+             tr.from_city, tr.to_city, tr.trip_start_date, tr.trip_end_date, tr.created_at AS request_created_at,
              e.employee_name AS traveler_name, e.employee_code AS traveler_code
       FROM tbl_tickets t
       INNER JOIN tbl_travel_requests tr ON tr.request_id = t.request_id

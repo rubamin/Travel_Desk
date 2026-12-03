@@ -42,6 +42,7 @@ import TravelPolicy from './pages/admin/TravelPolicy';
 import ApprovalWorkflow from './pages/admin/ApprovalWorkflow';
 import EmailTemplates from './pages/admin/EmailTemplates';
 import DataTools from './pages/admin/DataTools';
+import { REQUEST_ROLES } from './utils/rbac';
 
 // Optional local-only UAT kit (frontend/src/uat is gitignored). When the
 // folder is missing (other machines / production) this is null and the
@@ -163,7 +164,7 @@ const App = () => {
             <Route
               path="/travel-request"
               element={
-                <ProtectedRoute>
+                <ProtectedRoute allow={REQUEST_ROLES}>
                   <AppLayout>
                     <BookTravel />
                   </AppLayout>
@@ -173,7 +174,7 @@ const App = () => {
             <Route
               path="/travel-request/:id/edit"
               element={
-                <ProtectedRoute>
+                <ProtectedRoute allow={REQUEST_ROLES}>
                   <AppLayout>
                     <TravelRequestForm />
                   </AppLayout>
@@ -236,7 +237,7 @@ const App = () => {
             <Route
               path="/hr/requests/:id/quotations"
               element={
-                <ProtectedRoute allow={['HRAdmin', 'MainAdmin', 'BusinessHead', 'Employee', 'Manager', 'Finance']}>
+                <ProtectedRoute allow={['HRAdmin', 'MainAdmin', 'BusinessHead', 'CMD', 'Employee', 'Manager', 'Finance']}>
                   <AppLayout>
                     <QuotationComparison />
                   </AppLayout>
@@ -261,7 +262,7 @@ const App = () => {
                 <Route
                   path="/requests/:id/expenses"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allow={REQUEST_ROLES}>
                       <AppLayout>
                         <AddExpenses />
                       </AppLayout>
@@ -318,7 +319,7 @@ const App = () => {
             <Route
               path="/approvals"
               element={
-                <ProtectedRoute allow={['Employee', 'Manager', 'BusinessHead', 'HRAdmin', 'MainAdmin', 'Finance']}>
+                <ProtectedRoute allow={['Employee', 'Manager', 'BusinessHead', 'CMD', 'HRAdmin', 'MainAdmin', 'Finance']}>
                   <AppLayout>
                     <ApprovalInbox />
                   </AppLayout>

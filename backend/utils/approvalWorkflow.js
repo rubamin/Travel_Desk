@@ -1,6 +1,6 @@
 const { sql } = require('../config/db');
 const { notify } = require('./notificationService');
-const { resolveHRAdminsForRequest } = require('./hrRouting');
+const { resolveHRAdminsForRequest, notifyServiceTeams } = require('./hrRouting');
 const { clearHrStep, hasBookingInWorkflow, releaseBookedTickets } = require('./hrBookingStep');
 const { findMatchingRule } = require('./workflowRules');
 
@@ -68,20 +68,67 @@ const { findMatchingRule } = require('./workflowRules');
  * tickets become visible to the traveler.
  */
 
-const REQUEST_TYPES = Object.freeze(['Car', 'Train', 'Flight-Domestic', 'Flight-International']);
+// 'Hotel' (046): not a booking type of its own — its steps are ADDED to a
+// Train / Flight request that has Hotel Required (mergeHotelSteps).
+const REQUEST_TYPES = Object.freeze(['Car', 'Train', 'Flight-Domestic', 'Flight-International', 'Hotel']);
 const STAGES = Object.freeze(['Approval', 'Deviation']);
-const WORKFLOW_ROLES = Object.freeze(['HRAdmin', 'Manager', 'BusinessHead', 'SpecificUser']);
+// Step types (database/scripts/043):
+//   HROptions -> Admin / HR shares travel options with the traveler (optional;
+//                the traveler picks one and sends it back) and confirms the
+//                (tentative) amount. Above policy -> the Deviation steps are
+//                inserted right after it (applyOptionsDeviation).
+//   HRAdmin   -> Admin / HR books the tickets (hrBookingStep.js).
+//   CMD       -> the active employee with the CMD role.
+const WORKFLOW_ROLES = Object.freeze(['Manager', 'BusinessHead', 'CMD', 'HROptions', 'HRAdmin', 'SpecificUser']);
 const WORKFLOW_ROLE_LABELS = Object.freeze({
-  HRAdmin: 'Admin / HR',
+  HRAdmin: 'Admin / HR - Booking',
+  HROptions: 'Admin / HR - Travel Options',
   Manager: 'Reporting Manager',
   BusinessHead: 'Business Head',
+  CMD: 'CMD',
   SpecificUser: 'Specific Approver',
   MainAdmin: 'Main Admin'
 });
+// Admin / HR steps (no named approver: resolved from the Admin / HR Mapping).
+const HR_STEP_ROLES = Object.freeze(['HRAdmin', 'HROptions']);
+const isHrRole = (role) => HR_STEP_ROLES.includes(role);
 const SPECIFIC_USER_PREFIX = 'User:';
 // Used when nothing is configured for a request type (or the table
 // doesn't exist yet) — the behaviour before workflows were configurable.
 const DEFAULT_WORKFLOW = Object.freeze({ Approval: ['Manager', 'HRAdmin'], Deviation: ['BusinessHead'] });
+// Per request type, when nothing is saved for it (same as database/scripts/043).
+const DEFAULT_WORKFLOWS = Object.freeze({
+  Car: { Approval: ['Manager', 'HRAdmin'], Deviation: ['BusinessHead'] },
+  Train: { Approval: ['HROptions', 'Manager', 'HRAdmin'], Deviation: ['Manager'] },
+  'Flight-Domestic': { Approval: ['Manager', 'HROptions', 'HRAdmin'], Deviation: ['BusinessHead'] },
+  'Flight-International': { Approval: ['BusinessHead', 'CMD', 'HROptions', 'HRAdmin'], Deviation: ['CMD'] },
+  Hotel: { Approval: ['Manager', 'HRAdmin'], Deviation: ['BusinessHead'] }
+});
+
+/**
+ * Hotel Required: the Hotel workflow's steps that the request's own
+ * workflow does not already have are inserted before its first Admin / HR
+ * - Booking step (or at the end). Returns the merged list and the indexes
+ * of the added (hotel) steps.
+ */
+function mergeHotelSteps(mainSteps, hotelSteps) {
+  const merged = [...mainSteps];
+  const extra = hotelSteps.filter((t) => !mainSteps.includes(t));
+  if (extra.length === 0) return { steps: merged, hotelIndexes: new Set() };
+  const at = merged.indexOf('HRAdmin');
+  const pos = at === -1 ? merged.length : at;
+  merged.splice(pos, 0, ...extra);
+  return { steps: merged, hotelIndexes: new Set(extra.map((_, i) => pos + i)) };
+}
+
+/** Deviation steps of the main type and / or Hotel, without repeats. */
+async function deviationTokens(pool, ctx, { main = true, hotel = false } = {}) {
+  const lists = [];
+  if (main) lists.push((await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation')).steps);
+  if (hotel) lists.push((await getStepsForTraveler(pool, ctx.traveler_id, 'Hotel', 'Deviation')).steps);
+  return [...new Set(lists.flat())];
+}
+const defaultSteps = (type, stage) => [...((DEFAULT_WORKFLOWS[type] || DEFAULT_WORKFLOW)[stage])];
 const MAX_STEPS = 6;
 
 const roleLabel = (role) => WORKFLOW_ROLE_LABELS[role] || role;
@@ -139,7 +186,7 @@ async function getAllWorkflows(pool) {
   });
   REQUEST_TYPES.forEach((type) => {
     STAGES.forEach((stage) => {
-      if (result[type][stage].length === 0) result[type][stage] = [...DEFAULT_WORKFLOW[stage]];
+      if (result[type][stage].length === 0) result[type][stage] = defaultSteps(type, stage);
     });
   });
   return result;
@@ -147,7 +194,7 @@ async function getAllWorkflows(pool) {
 
 async function getWorkflowSteps(pool, requestType, stage) {
   const all = await getAllWorkflows(pool);
-  return all[requestType] ? all[requestType][stage] : [...DEFAULT_WORKFLOW[stage]];
+  return all[requestType] ? all[requestType][stage] : defaultSteps(requestType, stage);
 }
 
 /**
@@ -256,11 +303,17 @@ async function saveWorkflow(pool, { requestTypes, approval, deviation }, userId)
 // Who is the approver for a role
 // ---------------------------------------------------------------------------
 
+/** The active employee with the CMD role (lowest id when there are several), or null. */
+async function activeCmdId(pool) {
+  const r = await pool.request().query("SELECT TOP 1 id FROM tbl_employees WHERE role = 'CMD' AND is_active = 1 ORDER BY id");
+  return r.recordset[0]?.id || null;
+}
+
 async function loadRequestContext(pool, requestId) {
   const result = await pool.request().input('id', sql.Int, requestId).query(`
     SELECT tr.request_id, tr.requester_code, tr.target_employee_code, tr.booking_for, tr.status,
            tr.trip_mode, tr.flight_scope, tr.approver_user_id, tr.group_approver_user_id,
-           tr.current_approval_level, tr.selected_business_head_id,
+           tr.current_approval_level, tr.selected_business_head_id, tr.hotel_required,
            trav.id AS traveler_id, trav.business_head_id,
            CASE WHEN rm.is_active = 1 AND rm.id <> trav.id THEN rm.id END AS reporting_manager_id,
            req.id AS requester_user_id
@@ -272,6 +325,7 @@ async function loadRequestContext(pool, requestId) {
   `);
   const ctx = result.recordset[0] || null;
   if (!ctx) return null;
+  ctx.cmd_id = await activeCmdId(pool);
   ctx.traveler_ids = [ctx.traveler_id].filter(Boolean);
   if (ctx.booking_for === 'Group') {
     // Group: Manager / Business Head come from every employee traveler.
@@ -297,6 +351,15 @@ async function loadRequestContext(pool, requestId) {
 
 /**
  * Resolves the approvers of a group booking from its employee travelers.
+ *
+ * HIGHEST GRADE RULE (business rule, Dec 2026): the traveler with the
+ * highest grade decides — their Reporting Manager and their Business Head
+ * approve. Grade codes are SAP codes like "901-901"; a SMALLER number is a
+ * HIGHER grade. A tie goes to the lead traveler (requester), then to the
+ * first one listed. When that Reporting Manager is travelling too, the
+ * next active, non-travelling person up their chain approves. Travelers
+ * with no grade come last. (Older fallback rules below are used only
+ * when no traveler has a grade.)
  *
  *   Business Head -> the travelers' Business Heads (active, not travelling).
  *                    One -> that one. Several -> the one the others report
@@ -338,7 +401,7 @@ async function resolveGroupApprovers(pool, travelerIds, { leadTravelerId = null,
   if (ids.length === 0) return empty;
 
   const rows = (await pool.request().query(`
-    SELECT id, employee_name, role, reporting_manager_id, business_head_id, is_active FROM tbl_employees
+    SELECT id, employee_name, grade, role, reporting_manager_id, business_head_id, is_active FROM tbl_employees
   `)).recordset;
   const byId = new Map(rows.map((r) => [r.id, r]));
   const travelers = new Set(ids);
@@ -384,6 +447,40 @@ async function resolveGroupApprovers(pool, travelerIds, { leadTravelerId = null,
     }
     return null;
   };
+
+  // ---- Highest grade traveler decides (see the doc above) ----------------
+  const gradeRank = (id) => {
+    const m = String(byId.get(id)?.grade || '').match(/\d+/);
+    return m ? Number(m[0]) : Number.POSITIVE_INFINITY;
+  };
+  const lead = Number(leadTravelerId) || null;
+  const ranked = ids.filter((id) => byId.get(id))
+    .map((id, index) => ({ id, rank: gradeRank(id), index }))
+    .sort((a, b) => a.rank - b.rank || (a.id === lead ? -1 : 0) - (b.id === lead ? -1 : 0) || a.index - b.index);
+  const top = ranked[0] && Number.isFinite(ranked[0].rank) ? ranked[0].id : null;
+  if (top) {
+    const topRow = byId.get(top);
+    const topBh = topRow.business_head_id;
+    const topBhUsable = usable(topBh);
+    // The top traveler's own Business Head travels / is missing while a
+    // Business Head is in the group -> the requester picks one.
+    const mustPick = !topBhUsable && businessHeadTravelling;
+    const bhId = businessHeadPicked ? picked : (topBhUsable ? topBh : null);
+    const mgrId = chainOf(top).find(usable) || null;
+    let managerIdTop = mgrId;
+    if (managerIdTop && bhId && managerIdTop !== bhId && isAbove(managerIdTop, bhId)) managerIdTop = bhId; // never above the BH
+    return {
+      managerId: managerIdTop || null,
+      businessHeadId: bhId || null,
+      managerName: managerIdTop ? byId.get(managerIdTop)?.employee_name || null : null,
+      businessHeadName: bhId ? byId.get(bhId)?.employee_name || null : null,
+      managerNote: `Approvers taken from ${topRow.employee_name} (highest grade in the group: ${topRow.grade}).`,
+      businessHeadTravelling: mustPick || (businessHeadTravelling && businessHeadPicked),
+      businessHeadPicked,
+      topTravelerId: top,
+      topTravelerName: topRow.employee_name
+    };
+  }
 
   // Business Head (picked by the requester when a Business Head travels)
   const bhCandidates = businessHeadPicked
@@ -447,6 +544,7 @@ function approverIdForRole(ctx, role) {
   const isGroup = ctx.booking_for === 'Group';
   if (role === 'Manager') return (isGroup ? ctx.group_manager_id : ctx.reporting_manager_id) || null;
   if (role === 'BusinessHead') return (isGroup ? ctx.group_business_head_id : ctx.business_head_id) || null;
+  if (role === 'CMD') return ctx.cmd_id || null;
   return null;
 }
 
@@ -473,7 +571,7 @@ async function resolveSteps(pool, ctx, tokens) {
 
   return steps.map(({ role, userId }) => {
     const step = { role, approverId: null, approverName: null, action: 'Pending', comment: null };
-    if (role === 'HRAdmin') return step;
+    if (isHrRole(role)) return step;
 
     if (role === 'SpecificUser') {
       const person = people.get(userId);
@@ -497,6 +595,12 @@ async function resolveSteps(pool, ctx, tokens) {
           action: 'Skipped',
           comment: `Skipped — ${person.employee_name} is set as Business Head in Employee Master but does not have the Business Head role.`
         };
+      }
+      if (!step.approverId && role === 'CMD') {
+        return { ...step, action: 'Skipped', comment: 'Skipped — no active employee has the CMD role (Employee Master).' };
+      }
+      if (step.approverId && role === 'CMD' && ownTrip.has(step.approverId)) {
+        return { ...step, approverId: null, action: 'Skipped', comment: 'Skipped — the CMD is travelling on / created this request.' };
       }
       if (!step.approverId) {
         return {
@@ -530,21 +634,9 @@ async function employeeName(pool, userId) {
   return r.recordset[0]?.employee_name || null;
 }
 
+// Every Responsible Person of the mapping (+ CC users) — utils/hrRouting.js.
 async function notifyMappedHrAdmins(requestId, message) {
-  try {
-    const resolution = await resolveHRAdminsForRequest(Number(requestId));
-    const notified = new Set();
-    for (const service of resolution.services) {
-      if (!service.assignedHRAdminUserId || notified.has(service.assignedHRAdminUserId)) continue;
-      notified.add(service.assignedHRAdminUserId);
-      // eslint-disable-next-line no-await-in-loop
-      await notify(service.assignedHRAdminUserId, Number(requestId), message);
-    }
-    return [...notified];
-  } catch (error) {
-    console.error('Failed to notify Admin / HR (non-fatal):', error);
-    return [];
-  }
+  return notifyServiceTeams(requestId, message);
 }
 
 async function notifyTraveler(pool, ctx, message) {
@@ -557,6 +649,23 @@ async function notifyTraveler(pool, ctx, message) {
 // ---------------------------------------------------------------------------
 // Request approval workflow
 // ---------------------------------------------------------------------------
+
+/** New approval round: shared options and the confirmed amount no longer hold. */
+async function resetTravelOptions(pool, requestId) {
+  try {
+    await pool.request().input('id', sql.Int, requestId).query(`
+      UPDATE tbl_travel_options SET is_active = 0 WHERE request_id = @id AND is_active = 1;
+      IF OBJECT_ID('tbl_travel_option_messages', 'U') IS NOT NULL
+        UPDATE tbl_travel_option_messages SET is_active = 0 WHERE request_id = @id AND is_active = 1;
+      UPDATE tbl_travel_requests
+      SET options_status = NULL, options_amount = NULL, options_policy_cap = NULL, options_policy_basis = NULL,
+          options_deviation = NULL, options_not_eligible = NULL
+      WHERE request_id = @id;
+    `);
+  } catch (error) {
+    if (error.number !== 207 && error.number !== 208) throw error; // 043 not run yet
+  }
+}
 
 /** Removes the not-yet-reached steps (after a reject / send-back, or before a restart). */
 async function cancelPendingSteps(pool, requestId) {
@@ -580,8 +689,20 @@ async function startApprovalWorkflow(pool, requestId) {
   await cancelPendingSteps(pool, requestId);
   // New round: earlier Admin / HR approvals of their bookings no longer hold.
   await clearHrStep(pool, requestId, 'reset');
-  const { steps, rule } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Approval');
+  await resetTravelOptions(pool, requestId);
+  const main = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Approval');
+  const { rule } = main;
+  let { steps } = main;
+  let hotelIndexes = new Set();
+  if (ctx.hotel_required) {
+    const hotel = await getStepsForTraveler(pool, ctx.traveler_id, 'Hotel', 'Approval');
+    ({ steps, hotelIndexes } = mergeHotelSteps(steps, hotel.steps));
+  }
   const resolved = await resolveSteps(pool, ctx, steps);
+  resolved.forEach((step, i) => {
+    if (!hotelIndexes.has(i)) return;
+    step.comment = step.comment ? `${step.comment} (Hotel workflow)` : 'Hotel workflow';
+  });
   if (rule) {
     // Shown on the request's timeline / approval history.
     resolved.forEach((step) => {
@@ -646,7 +767,7 @@ async function activateNextStep(pool, requestId) {
     return { done: true, booked, level: null, approverName: null };
   }
 
-  const isHr = step.approval_level === 'HRAdmin';
+  const isHr = isHrRole(step.approval_level);
   await pool.request()
     .input('id', sql.Int, requestId)
     .input('status', sql.VarChar, isHr ? 'Pending HR' : 'Pending Manager')
@@ -659,12 +780,102 @@ async function activateNextStep(pool, requestId) {
     `);
 
   const label = roleLabel(step.approval_level);
+  if (step.approval_level === 'HROptions') {
+    await notifyMappedHrAdmins(requestId, `Request #${requestId} from ${ctx.requester_code} has reached Admin / HR — share travel options with the traveler (optional) and confirm the amount.`);
+    return { done: false, level: step.approval_level, approverName: 'Admin / HR' };
+  }
   if (isHr) {
     await notifyMappedHrAdmins(requestId, `Request #${requestId} from ${ctx.requester_code} has reached Admin / HR — book your part (ticket / details + amount), then approve.`);
     return { done: false, level: step.approval_level, approverName: 'Admin / HR' };
   }
-  await notify(step.approver_user_id, Number(requestId), `Request #${requestId} from ${ctx.requester_code} is awaiting your approval (${label}).`);
+  const alert = await optionsPolicyAlert(pool, requestId);
+  await notify(step.approver_user_id, Number(requestId), `Request #${requestId} from ${ctx.requester_code} is awaiting your approval (${label}).${alert ? ` ${alert}` : ''}`);
   return { done: false, level: step.approval_level, approverName: await employeeName(pool, step.approver_user_id) };
+}
+
+// ---------------------------------------------------------------------------
+// Admin / HR Travel Options step (HROptions) -> policy check
+// ---------------------------------------------------------------------------
+
+const inr = (n) => `Rs. ${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+/** One-line policy alert for approvers ("ABOVE POLICY ..."), or null when within policy / not checked. */
+async function optionsPolicyAlert(pool, requestId) {
+  try {
+    const r = (await pool.request().input('id', sql.Int, requestId).query(`
+      SELECT options_amount, options_policy_cap, options_deviation, options_not_eligible
+      FROM tbl_travel_requests WHERE request_id = @id
+    `)).recordset[0];
+    if (!r) return null;
+    if (r.options_not_eligible) return `POLICY ALERT: the traveler is NOT ELIGIBLE for this travel mode as per policy (amount ${inr(r.options_amount)}) — kindly approve only if justified.`;
+    if (r.options_deviation) return `POLICY ALERT: amount ${inr(r.options_amount)} is ABOVE the traveler's policy max of ${inr(r.options_policy_cap)} — kindly approve.`;
+    return null;
+  } catch (error) {
+    if (error.number === 207) return null; // 043 not run yet
+    throw error;
+  }
+}
+
+/**
+ * The Admin / HR Travel Options step was approved with an amount ABOVE
+ * policy (or a not-eligible grade): the request type's Deviation steps
+ * are inserted right after it, before the remaining Approval steps.
+ * A deviation approver who already has a later step of this request
+ * (e.g. Train: the Reporting Manager comes next anyway) is not added
+ * twice — they see the policy alert at their own step.
+ * Call BEFORE activateNextStep.
+ * @returns {Promise<string[]>} labels of the inserted deviation approvers
+ */
+async function applyOptionsDeviation(pool, requestId) {
+  const ctx = await loadRequestContext(pool, requestId);
+  const { steps } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation');
+  const resolved = await resolveSteps(pool, ctx, steps.filter((t) => !isHrRole(parseStep(t).role)));
+
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  const labels = [];
+  try {
+    const rest = (await new sql.Request(tx).input('id', sql.Int, requestId).query(`
+      SELECT log_id, approval_level, approver_user_id, comment, workflow_stage
+      FROM tbl_approval_log WITH (UPDLOCK, HOLDLOCK)
+      WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'
+      ORDER BY log_id ASC
+    `)).recordset;
+    const later = new Set(rest.map((r) => r.approver_user_id).filter(Boolean));
+    const insert = (r, stage) => new sql.Request(tx)
+      .input('id', sql.Int, requestId)
+      .input('level', sql.VarChar, r.approval_level)
+      .input('approver', sql.Int, r.approver_user_id)
+      .input('action', sql.VarChar, r.action || 'Pending')
+      .input('comment', sql.NVarChar, r.comment)
+      .input('stage', sql.VarChar, stage)
+      .query(`INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment, workflow_stage)
+              VALUES (@id, @level, @approver, @action, @comment, @stage)`);
+
+    await new sql.Request(tx).input('id', sql.Int, requestId)
+      .query("DELETE FROM tbl_approval_log WHERE request_id = @id AND claim_id IS NULL AND action = 'Pending'");
+    for (const step of resolved) {
+      const duplicate = step.action === 'Pending' && later.has(step.approverId);
+      const row = {
+        approval_level: step.role,
+        approver_user_id: step.approverId,
+        action: duplicate ? 'Skipped' : step.action,
+        comment: duplicate ? 'Policy deviation — approves at their own step of this request (policy alert shown there).' : step.comment
+      };
+      // eslint-disable-next-line no-await-in-loop
+      await insert(row, 'Deviation');
+      if (row.action === 'Pending') labels.push(stepLabel(step));
+    }
+    for (const r of rest) {
+      // eslint-disable-next-line no-await-in-loop
+      await insert({ ...r, action: 'Pending' }, r.workflow_stage || 'Approval');
+    }
+    await tx.commit();
+  } catch (error) {
+    await tx.rollback().catch(() => {});
+    throw error;
+  }
+  return labels;
 }
 
 // ---------------------------------------------------------------------------
@@ -679,10 +890,10 @@ async function activateNextStep(pool, requestId) {
  * Call BEFORE activateNextStep.
  * @returns {Promise<string[]>} labels of the deviation approvers, in order
  */
-async function applyDeviationRouting(pool, requestId) {
+async function applyDeviationRouting(pool, requestId, { main = true, hotel = false } = {}) {
   const ctx = await loadRequestContext(pool, requestId);
   await cancelPendingSteps(pool, requestId);
-  const { steps } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation');
+  const steps = await deviationTokens(pool, ctx, { main, hotel });
   const labels = [];
 
   const insert = async (role, approverId, action, comment) => pool.request()
@@ -697,7 +908,7 @@ async function applyDeviationRouting(pool, requestId) {
     `);
 
   // Admin / HR steps left out: they just booked + approved.
-  const resolved = await resolveSteps(pool, ctx, steps.filter((token) => token !== 'HRAdmin'));
+  const resolved = await resolveSteps(pool, ctx, steps.filter((token) => !isHrRole(parseStep(token).role)));
   for (const step of resolved) {
     // eslint-disable-next-line no-await-in-loop
     await insert(step.role, step.approverId, step.action, step.comment);
@@ -721,8 +932,9 @@ async function applyDeviationRouting(pool, requestId) {
 // ---------------------------------------------------------------------------
 
 /** Deviation steps that actually have someone to act, in order. */
-async function resolvedDeviationSteps(pool, ctx) {
-  const { steps } = await getStepsForTraveler(pool, ctx.traveler_id, requestTypeOf(ctx), 'Deviation');
+async function resolvedDeviationSteps(pool, ctx, { hotel = false } = {}) {
+  // A hotel quotation / booking uses the Hotel workflow's deviation approvers.
+  const steps = await deviationTokens(pool, ctx, { main: !hotel, hotel });
   const resolved = await resolveSteps(pool, ctx, steps);
   return resolved
     .map((s, index) => ({ stepNo: index + 1, role: s.role, userId: s.approverId, action: s.action }))
@@ -748,7 +960,7 @@ async function openDeviationStep(pool, ctx, target, step, message) {
       SET deviation_step_no = @stepNo, deviation_level = @level, deviation_approver_user_id = @approverId
       WHERE ${key} = @id
     `);
-  if (step.role === 'HRAdmin') return notifyMappedHrAdmins(ctx.request_id, message);
+  if (isHrRole(step.role)) return notifyMappedHrAdmins(ctx.request_id, message);
   if (step.role === 'MainAdmin') {
     const admins = await pool.request().query("SELECT id FROM tbl_employees WHERE role = 'MainAdmin' AND is_active = 1");
     for (const a of admins.recordset) {
@@ -767,9 +979,22 @@ async function openDeviationStep(pool, ctx, target, step, message) {
  * Admin decides.
  * @returns {Promise<{level: string, label: string}>}
  */
+/** Is the quotation / ticket for the Hotel service? */
+async function isHotelTarget(pool, target) {
+  const { table, key } = DEVIATION_TARGETS[target.kind];
+  try {
+    const r = await pool.request().input('id', sql.Int, target.id)
+      .query(`SELECT service_type FROM ${table} WHERE ${key} = @id`);
+    return r.recordset[0]?.service_type === 'Hotel';
+  } catch (error) {
+    if (error.number === 207) return false;
+    throw error;
+  }
+}
+
 async function startDeviation(pool, requestId, target, message) {
   const ctx = await loadRequestContext(pool, requestId);
-  const steps = await resolvedDeviationSteps(pool, ctx);
+  const steps = await resolvedDeviationSteps(pool, ctx, { hotel: await isHotelTarget(pool, target) });
   const first = steps[0] || { stepNo: 1, role: 'MainAdmin', userId: null };
   await openDeviationStep(pool, ctx, target, first, `${message} — your approval is needed (policy deviation).`);
   return { level: first.role, label: roleLabel(first.role) };
@@ -784,7 +1009,7 @@ async function advanceDeviation(pool, requestId, target, row, message) {
   const ctx = await loadRequestContext(pool, requestId);
   // No level = sent before deviation workflows (Business Head only).
   if (!row.deviation_level || row.deviation_level === 'MainAdmin') return { done: true };
-  const steps = await resolvedDeviationSteps(pool, ctx);
+  const steps = await resolvedDeviationSteps(pool, ctx, { hotel: await isHotelTarget(pool, target) });
   const next = steps.find((s) => s.stepNo > Number(row.deviation_step_no || 0));
   if (!next) return { done: true };
   await openDeviationStep(pool, ctx, target, next, `${message} — your approval is needed (policy deviation).`);
@@ -805,7 +1030,8 @@ const advanceTicketDeviation = (pool, requestId, ticket, message) =>
 // ---------------------------------------------------------------------------
 
 async function previewWorkflow(pool, {
-  requestType, travelerUserId, requesterUserId = null, bookingFor, memberEmployeeIds = [], selectedBusinessHeadId = null
+  requestType, travelerUserId, requesterUserId = null, bookingFor, memberEmployeeIds = [], selectedBusinessHeadId = null,
+  hotelRequired = false
 }) {
   const travelerResult = travelerUserId
     ? await pool.request().input('id', sql.Int, travelerUserId).query(`
@@ -819,6 +1045,7 @@ async function previewWorkflow(pool, {
   const t = travelerResult.recordset[0] || {};
   const ctx = {
     booking_for: bookingFor,
+    cmd_id: await activeCmdId(pool),
     reporting_manager_id: t.reporting_manager_id,
     business_head_id: t.business_head_id,
     traveler_ids: [travelerUserId].filter(Boolean),
@@ -838,11 +1065,17 @@ async function previewWorkflow(pool, {
     businessHeadPicked = group.businessHeadPicked;
   }
 
-  const type = REQUEST_TYPES.includes(requestType) ? requestType : 'Car';
+  const type = REQUEST_TYPES.includes(requestType) && requestType !== 'Hotel' ? requestType : 'Car';
   const approvalSteps = await getStepsForTraveler(pool, travelerUserId, type, 'Approval');
   const deviationSteps = await getStepsForTraveler(pool, travelerUserId, type, 'Deviation');
+  if (hotelRequired) {
+    const hotel = await getStepsForTraveler(pool, travelerUserId, 'Hotel', 'Approval');
+    approvalSteps.steps = mergeHotelSteps(approvalSteps.steps, hotel.steps).steps;
+    const hotelDev = await getStepsForTraveler(pool, travelerUserId, 'Hotel', 'Deviation');
+    deviationSteps.steps = [...new Set([...deviationSteps.steps, ...hotelDev.steps])];
+  }
   const describe = (s) => {
-    if (s.role === 'HRAdmin') return { role: s.role, label: roleLabel(s.role), approverName: 'Admin / HR (as per mapping)' };
+    if (isHrRole(s.role)) return { role: s.role, label: roleLabel(s.role), approverName: 'Admin / HR (as per mapping)' };
     const skipped = s.action === 'Skipped';
     return {
       role: s.role,
@@ -999,6 +1232,11 @@ module.exports = {
   WORKFLOW_ROLES,
   WORKFLOW_ROLE_LABELS,
   DEFAULT_WORKFLOW,
+  DEFAULT_WORKFLOWS,
+  HR_STEP_ROLES,
+  isHrRole,
+  applyOptionsDeviation,
+  optionsPolicyAlert,
   roleLabel,
   requestTypeOf,
   parseStep,

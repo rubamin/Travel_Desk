@@ -25,33 +25,6 @@ const HrBookingStepPanel = ({
 }) => {
   const [step, setStep] = useState(null);
   const [error, setError] = useState('');
-  // "Send to Business Head before booking"
-  const [referOpen, setReferOpen] = useState(false);
-  const [referComment, setReferComment] = useState('');
-  const [referring, setReferring] = useState(false);
-  const [referMsg, setReferMsg] = useState(null);
-
-  const sendToBusinessHead = async () => {
-    setReferMsg(null);
-    if (referComment.trim().length < 3) {
-      setReferMsg({ type: 'danger', text: 'Write what the Business Head should check / approve.' });
-      return;
-    }
-    setReferring(true);
-    try {
-      const res = await api.post(`/requests/${requestId}/hr-refer-bh`, { comment: referComment.trim() });
-      setReferMsg({ type: 'success', text: res.data.message });
-      setReferComment('');
-      setReferOpen(false);
-      onDecided?.();
-      load();
-    } catch (err) {
-      setReferMsg({ type: 'danger', text: err.response?.data?.message || 'Could not send it to the Business Head.' });
-    } finally {
-      setReferring(false);
-    }
-  };
-
   const load = useCallback(async () => {
     try {
       const res = await api.get(`/requests/${requestId}/hr-step`);
@@ -65,7 +38,6 @@ const HrBookingStepPanel = ({
   useEffect(() => { load(); }, [load, refreshKey]);
 
   if (error) return <div className="alert alert-danger">{error}</div>;
-  if (referMsg?.type === 'success' && (!step || !step.stepOpen)) return <div className="alert alert-success">{referMsg.text}</div>;
   if (!step || !step.stepOpen) return null;
 
   const mine = step.services.filter((s) => s.mine);
@@ -159,39 +131,6 @@ const HrBookingStepPanel = ({
                   {r.comment ? <div className="text-muted">{r.comment}</div> : null}
                 </div>
               ))}
-            </div>
-          )}
-
-          {/* Admin / HR: get the Business Head's approval BEFORE booking. */}
-          {step.businessHead && mine.length > 0 && myPending.length > 0 && (
-            <div className="mt-3 pt-3 border-top">
-              {!referOpen ? (
-                <div className="d-flex flex-wrap align-items-center gap-2">
-                  <button type="button" className="btn btn-outline-primary btn-sm" disabled={!step.businessHead.available}
-                    onClick={() => { setReferOpen(true); setReferMsg(null); }}>
-                    Send to Business Head for approval
-                  </button>
-                  <span className="small text-muted">
-                    {step.businessHead.available
-                      ? `Need the Business Head's OK before you book? ${step.businessHead.name} approves first, then it comes back to you to book.`
-                      : `Not available: ${step.businessHead.reason}`}
-                  </span>
-                </div>
-              ) : (
-                <div>
-                  <label className="form-label small fw-semibold">Comment for {step.businessHead.name} (Business Head) <span className="text-danger">*</span></label>
-                  <textarea className="form-control form-control-sm" rows="2" maxLength={400} value={referComment}
-                    onChange={(e) => setReferComment(e.target.value)}
-                    placeholder="e.g. Only business class seats are available for these dates — please approve before I book" />
-                  <div className="d-flex gap-2 mt-2">
-                    <button type="button" className="btn btn-primary btn-sm" disabled={referring} onClick={sendToBusinessHead}>
-                      {referring ? 'Sending...' : `Send to ${step.businessHead.name}`}
-                    </button>
-                    <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setReferOpen(false)}>Cancel</button>
-                  </div>
-                </div>
-              )}
-              {referMsg && <div className={`alert alert-${referMsg.type} py-2 mt-2 mb-0 small`}>{referMsg.text}</div>}
             </div>
           )}
 

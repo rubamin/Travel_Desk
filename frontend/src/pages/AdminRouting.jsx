@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import api from '../services/api';
+import { formatDateTime } from '../utils/dateFormat';
 
 /**
  * "Admin Routing" — used to be a placeholder stub with a static
@@ -158,6 +159,7 @@ const AdminRouting = () => {
                         <li key={r.request_id} className="d-flex align-items-center gap-2 py-1 border-bottom">
                           <AlertTriangle size={14} className="text-danger flex-shrink-0" />
                           <span>Request #{r.request_id} — {r.requester_code}</span>
+                          <span className="text-muted ms-auto text-nowrap">Created {formatDateTime(r.created_at)}</span>
                         </li>
                       ))}
                     </ul>

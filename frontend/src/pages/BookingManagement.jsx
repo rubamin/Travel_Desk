@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { isQuotationMandatory } from '../utils/vendorTypes';
 import { modeText, routeText } from '../utils/requestRoute';
+import { formatDate, formatTime, formatDateTime } from '../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
 import TableFooter from '../components/common/TableFooter';
 
@@ -47,6 +48,7 @@ const BookingManagement = () => {
     mode: (r) => modeText(r, TRIP_MODE_LABEL),
     required: quotationRequired,
     quotation: (r) => (r.quotation_status === 'Pending BH Approval' ? 'Pending Deviation Approval' : r.quotation_status || 'None'),
+    created_on: (r) => formatDateTime(r.created_at, ''),
     status: (r) => statusLabel(r.status)
   }, ['required']);
 
@@ -76,19 +78,20 @@ const BookingManagement = () => {
                 <th>Trip Mode</th>
                 <th>Quotation Required?</th>
                 <th>Quotation</th>
+                <th>Created On</th>
                 <th>Status</th>
                 <th></th>
               </tr>
-              <FilterRow columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'status' }, null]} {...cf.rowProps} />
+              <FilterRow columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' }, { key: 'status' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="9" className="text-center py-4">Loading assigned requests...</td>
+                  <td colSpan="10" className="text-center py-4">Loading assigned requests...</td>
                 </tr>
               ) : shownRequests.length === 0 ? (
                 <tr>
-                  <td colSpan="9" className="text-center py-4">{cf.active ? 'No request matches the filters.' : 'No assigned requests found.'}</td>
+                  <td colSpan="10" className="text-center py-4">{cf.active ? 'No request matches the filters.' : 'No assigned requests found.'}</td>
                 </tr>
               ) : (
                 shownRequests.map((request, index) => {
@@ -119,6 +122,10 @@ const BookingManagement = () => {
                         ) : (
                           <span className="badge bg-secondary">None</span>
                         )}
+                      </td>
+                      <td className="text-nowrap">
+                        {formatDate(request.created_at)}
+                        {request.created_at && <div className="text-muted small">{formatTime(request.created_at)}</div>}
                       </td>
                       <td>{statusLabel(request.status)}</td>
                       <td>

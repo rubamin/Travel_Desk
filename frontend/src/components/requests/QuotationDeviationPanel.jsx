@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, formatTime, formatDateTime } from '../../utils/dateFormat';
 import { rupees } from '../../utils/currency';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 import TableFooter from '../common/TableFooter';
@@ -30,7 +30,8 @@ const QuotationDeviationPanel = () => {
     request: (r) => `#${r.request_id}`, traveler: (r) => r.traveler_name, service: (r) => r.service,
     vendor: (r) => `${r.vendor_name || ''} ${r.vendor_code || ''}`, amount: (r) => r.amount_gst_inclusive,
     limit: (r) => r.policy_cap, step: (r) => r.deviation_level_label,
-    trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`
+    trip: (r) => `${r.from_city} ${r.to_city} ${formatDate(r.trip_start_date)} ${formatDate(r.trip_end_date)}`,
+    created_on: (r) => formatDateTime(r.request_created_at, '')
   }, ['service']);
 
   return (
@@ -41,8 +42,8 @@ const QuotationDeviationPanel = () => {
         <div className="table-responsive">
           <table className="table table-sm align-middle mb-0">
             <thead>
-              <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Vendor</th><th>Total Amount (including GST + Services)</th><th>Limit</th><th>Step</th><th>Trip</th><th></th></tr>
-              <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'service', options: [...new Set(rows.map((r) => r.service))] }, { key: 'vendor' }, { key: 'amount' }, { key: 'limit' }, { key: 'step' }, { key: 'trip' }, null]} {...cf.rowProps} />
+              <tr><th>Sr. No</th><th>Request</th><th>Traveler</th><th>For</th><th>Vendor</th><th>Total Amount (including GST + Services)</th><th>Limit</th><th>Step</th><th>Trip</th><th>Created On</th><th></th></tr>
+              <FilterRow columns={[null, { key: 'request', placeholder: '#' }, { key: 'traveler' }, { key: 'service', options: [...new Set(rows.map((r) => r.service))] }, { key: 'vendor' }, { key: 'amount' }, { key: 'limit' }, { key: 'step' }, { key: 'trip' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
               {shownRows.map((r, index) => (
@@ -56,6 +57,7 @@ const QuotationDeviationPanel = () => {
                   <td>{rupees(r.policy_cap)}</td>
                   <td className="small">{r.deviation_level_label}</td>
                   <td className="small">{r.from_city} → {r.to_city}<div className="text-muted">{formatDate(r.trip_start_date)} – {formatDate(r.trip_end_date)}</div></td>
+                  <td className="small text-nowrap">{formatDate(r.request_created_at)}{r.request_created_at && <div className="text-muted">{formatTime(r.request_created_at)}</div>}</td>
                   <td className="text-end">
                     <Link className="btn btn-sm btn-warning" to={`/hr/requests/${r.request_id}/quotations`}>Review</Link>
                   </td>

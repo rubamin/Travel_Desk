@@ -2,7 +2,7 @@ const cron = require('node-cron');
 const { sql, connectDB } = require('../config/db');
 const { formatDateTime } = require('../utils/dateFormat');
 const { notify } = require('../utils/notificationService');
-const { resolveHRAdminsForRequest } = require('../utils/hrRouting');
+const { notifyServiceTeams } = require('../utils/hrRouting');
 
 // Configurable via env vars — not hardcoded. Defaults: remind once a
 // request has sat at 'Pending Manager' or 'Pending HR' with no action for
@@ -61,21 +61,19 @@ async function runApprovalReminderJob() {
     let hrReminderCount = 0;
     for (const row of pendingHr.recordset) {
       // eslint-disable-next-line no-await-in-loop
-      const resolution = await resolveHRAdminsForRequest(row.request_id);
-      const notified = new Set();
       const message =
         `Reminder: request #${row.request_id} from ${row.requester_code} has been awaiting Admin / HR action ` +
         `since ${formatDateTime(row.acted_at)}.`;
-      for (const service of resolution.services) {
-        if (!service.assignedHRAdminUserId || notified.has(service.assignedHRAdminUserId)) continue;
-        notified.add(service.assignedHRAdminUserId);
-        // eslint-disable-next-line no-await-in-loop
-        await notify(service.assignedHRAdminUserId, row.request_id, message, ['Email'], null, {
+      // Every Responsible Person of the mapping(s); CC users are CC'd on the e-mail.
+      // eslint-disable-next-line no-await-in-loop
+      const notified = await notifyServiceTeams(row.request_id, message, {
+        channels: ['Email'],
+        email: {
           template: 'approval_reminder_hr',
           vars: { requesterCode: row.requester_code, pendingSince: formatDateTime(row.acted_at), pendingHours: STALE_HOURS }
-        });
-      }
-      if (notified.size > 0) hrReminderCount += 1;
+        }
+      });
+      if (notified.length > 0) hrReminderCount += 1;
     }
 
     if (pendingManager.recordset.length > 0 || pendingHr.recordset.length > 0) {

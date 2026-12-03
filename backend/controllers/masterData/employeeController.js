@@ -126,7 +126,7 @@ const listEmployees = async (req, res) => {
  * Optional ?role=BusinessHead filters to a specific role.
  * Optional ?scope=managers returns only the people who can be picked as a
  * Reporting Manager: anyone already set as an active employee's Reporting
- * Manager, plus Business Heads and Main Admins — not every employee.
+ * Manager, plus Business Heads and CMD — not every employee.
  * ?include=<id> always adds that one person (the value already saved on
  * the employee being edited), so an existing choice never disappears.
  */
@@ -141,10 +141,10 @@ const getEmployeeDropdown = async (req, res) => {
     request.input('role', sql.NVarChar, role || null);
     request.input('includeId', sql.Int, includeId);
 
-    // Reporting Manager list: only the Manager, Business Head and Main
-    // Admin roles. Active AND inactive users are listed (with is_active,
+    // Reporting Manager list: only the Reporting Manager, Business Head
+    // and CMD roles (Main Admin only organises — never a manager). Active AND inactive users are listed (with is_active,
     // the screen shows the status); active ones first.
-    const managerFilter = managersOnly ? "AND e.role IN ('Manager', 'BusinessHead', 'MainAdmin')" : '';
+    const managerFilter = managersOnly ? "AND e.role IN ('Manager', 'BusinessHead', 'CMD')" : '';
 
     const result = await request.query(`
       SELECT e.id, e.employee_code, e.employee_name, e.role, e.is_active

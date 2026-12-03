@@ -13,6 +13,7 @@ const {
 const { rupees } = require('../utils/policyCaps');
 const { ROLES } = require('../utils/rbac');
 const { statusDisplayLabel } = require('../utils/requestStatus');
+const { requestTypeOfRow } = require('../utils/requestTypeSettings');
 
 async function getTravelRequestRow(pool, requestId) {
   const result = await pool.request().input('id', sql.Int, requestId).query(`
@@ -127,7 +128,10 @@ const managerDecision = async (req, res) => {
     }
 
     if (action === 'Escalated') {
-      // The Business Head never escalates (to themselves).
+      // The Business Head / CMD never escalates (to the Business Head).
+      if (stepLevel === 'CMD' || req.user.role === ROLES.CMD) {
+        return res.status(400).json({ message: 'The CMD cannot escalate — approve or reject the request.' });
+      }
       if (stepLevel === 'BusinessHead' || req.user.role === ROLES.BUSINESS_HEAD) {
         return res.status(400).json({ message: 'A Business Head cannot escalate to the Business Head — approve or reject the request.' });
       }
@@ -266,10 +270,24 @@ const hrDecision = async (req, res) => {
       await resolveStageOrInsert(pool, { requestId: id, approvalLevel: 'HRAdmin', approverUserId: req.user.userId, action: 'Approved', comment: summary });
 
       let deviationApprovers = null;
-      if (after.anyOverPolicy) {
-        const over = after.services.filter((s) => s.overPolicy);
+      // Amount already approved at the Admin / HR Travel Options step
+      // (incl. any policy deviation there): booking the main service at or
+      // below it does not need the deviation approval again.
+      const optionsRow = (await pool.request().input('id', sql.Int, Number(id)).query(
+        'SELECT trip_mode, flight_scope, options_amount FROM tbl_travel_requests WHERE request_id = @id'
+      ).catch(() => ({ recordset: [] }))).recordset[0];
+      const mainService = requestTypeOfRow(optionsRow);
+      const coveredByOptions = (s) => optionsRow && optionsRow.options_amount !== null && optionsRow.options_amount !== undefined
+        && s.serviceType === mainService && Number(s.total || 0) <= Number(optionsRow.options_amount);
+      const overServices = after.services.filter((s) => s.overPolicy && !coveredByOptions(s));
+      if (overServices.length > 0) {
+        const over = overServices;
         await markOverPolicyTickets(pool, Number(id), over);
-        deviationApprovers = await applyDeviationRouting(pool, Number(id));
+        // Hotel above hotel policy -> the Hotel workflow's deviation approvers.
+        deviationApprovers = await applyDeviationRouting(pool, Number(id), {
+          main: over.some((s) => s.serviceType !== 'Hotel'),
+          hotel: over.some((s) => s.serviceType === 'Hotel')
+        });
         await recordAudit(Number(id), req.user.userId, 'BookingPolicyDeviation', over.map(serviceSummary).join('; '),
           `Deviation workflow: ${deviationApprovers.join(' -> ') || 'none'}`);
       }
@@ -351,4 +369,4 @@ const hrReferToBusinessHead = async (req, res) => {
   }
 };
 
-module.exports = { managerDecision, hrDecision, bhDecision, hrReferToBusinessHead };
+module.exports = { managerDecision, hrDecision, bhDecision, hrReferToBusinessHead, applyStepDecision };

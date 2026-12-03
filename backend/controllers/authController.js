@@ -39,7 +39,8 @@ const FORGOT_PASSWORD_REPLY = {
 const ROLE_NORMALIZATION_MAP = {
   'HR Admin': 'HRAdmin',
   'Main Admin': 'MainAdmin',
-  'Business Head': 'BusinessHead'
+  'Business Head': 'BusinessHead',
+  'Reporting Manager': 'Manager'
 };
 
 // True when someone reports to this employee — they then approve those

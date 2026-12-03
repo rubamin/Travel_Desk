@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import StatusBadge from './StatusBadge';
-import { formatDate, formatTime } from '../../utils/dateFormat';
+import { formatDate, formatTime, formatDateTime } from '../../utils/dateFormat';
 import { modeText, routeText } from '../../utils/requestRoute';
 import { REQUEST_STATUSES, statusLabel } from '../../utils/requestStatus';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
@@ -20,6 +20,7 @@ const GETTERS = {
   mode: (r) => modeText(r),
   trip_dates: tripDatesText,
   profit_center: (r) => r.profit_center,
+  created_on: (r) => formatDateTime(r.created_at, ''),
   status: (r) => r.status
 };
 
@@ -50,6 +51,7 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
     { key: 'mode' },
     { key: 'trip_dates', placeholder: 'dd-mm-yyyy' },
     ...(compact ? [] : [{ key: 'profit_center' }]),
+    { key: 'created_on', placeholder: 'dd-mm-yyyy' },
     { key: 'status', options: REQUEST_STATUSES.map((s) => ({ value: s, label: statusLabel(s) })) },
     null
   ];
@@ -67,6 +69,7 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
             <th>Mode</th>
             <th>Trip Dates</th>
             {!compact && <th>Profit Center</th>}
+            <th>Created On</th>
             <th>Status</th>
             <th></th>
           </tr>
@@ -90,6 +93,10 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
                   : <>{formatDate(row.departure_datetime)}{row.departure_datetime && <div className="text-muted small">{formatTime(row.departure_datetime)}</div>}</>}
               </td>
               {!compact && <td>{row.profit_center}</td>}
+              <td className="text-nowrap">
+                {formatDate(row.created_at)}
+                {row.created_at && <div className="text-muted small">{formatTime(row.created_at)}</div>}
+              </td>
               <td>
                 <StatusBadge status={row.status} label={row.status_display} />
                 {row.policy_deviation ? <span className="badge bg-warning text-dark ms-1" title="Policy Deviation">PD</span> : null}

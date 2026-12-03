@@ -44,6 +44,9 @@ const app = express();
 const PORT = process.env.PORT || 5002;
 
 app.use(cors());
+// Travel options are rich text with pasted images / PDFs inside (data: URIs),
+// so these two routes accept bigger bodies than the 100 KB default.
+app.use(['/api/requests/:id/options/share', '/api/requests/:id/options/select'], express.json({ limit: '30mb' }));
 app.use(express.json());
 
 app.use('/api/auth', authRoutes);

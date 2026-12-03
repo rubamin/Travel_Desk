@@ -176,8 +176,13 @@ const initialFormState = {
   gift_remarks: '',
   special_requirement: '',
   special_requirement_amount: '',
-  business_justification: ''
+  business_justification: '',
+  // Reason & Purpose of Travel — mandatory on submit for every booking
+  // type (a draft may be saved without it).
+  travel_purpose: ''
 };
+
+const TRAVEL_PURPOSE_MAX = 1000;
 
 const BOOKING_FOR_OPTIONS = ['Self', 'On Behalf Of', 'Visitor', 'Group'];
 
@@ -296,7 +301,8 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
     gift_remarks: notes.Gift || '',
     special_requirement: str(r.special_requirement),
     special_requirement_amount: str(r.special_requirement_amount),
-    business_justification: justification
+    business_justification: justification,
+    travel_purpose: str(r.travel_purpose)
   };
 }
 
@@ -501,6 +507,7 @@ const BookTravel = ({ editId = null }) => {
   const canGoNextFromStep1 = useMemo(() => {
     // Profit Center is picked for every booking type — HR approval is routed by it.
     if (!form.profit_center) return false;
+    if (!String(form.travel_purpose || '').trim()) return false;
     if (form.booking_for === 'On Behalf Of') return Boolean(form.target_employee_id) && Boolean(form.remarks);
     if (form.booking_for === 'Visitor') return Boolean(form.visitor_name) && /^\d{10}$/.test(form.visitor_mobile) && Boolean(form.remarks);
     if (form.booking_for === 'Group') {
@@ -508,18 +515,19 @@ const BookTravel = ({ editId = null }) => {
         && (!groupRoute.businessHeadTravelling || groupRoute.businessHeadPicked);
     }
     return true;
-  }, [form.booking_for, form.target_employee_id, form.visitor_name, form.visitor_mobile, form.remarks, form.profit_center, form.members, groupRoute]);
+  }, [form.booking_for, form.target_employee_id, form.visitor_name, form.visitor_mobile, form.remarks, form.profit_center, form.travel_purpose, form.members, groupRoute]);
 
   // Shown under the disabled Next button so it's clear what's missing.
   const step1Hint = useMemo(() => {
     if (!form.profit_center) return 'Select a Profit Center.';
+    if (!String(form.travel_purpose || '').trim()) return 'Enter the Reason & Purpose of Travel.';
     if (form.booking_for !== 'Group') return '';
     if (form.members.length === 0) return 'Add at least one more traveler.';
     const incomplete = form.members.findIndex((m) => !isMemberComplete(m));
     if (incomplete >= 0) return `Complete Traveler ${incomplete + 2}'s details.`;
     if (groupRoute.businessHeadTravelling && !groupRoute.businessHeadPicked) return 'A Business Head is travelling — select the Business Head who will approve.';
     return '';
-  }, [form.booking_for, form.members, form.profit_center, groupRoute]);
+  }, [form.booking_for, form.members, form.profit_center, form.travel_purpose, groupRoute]);
 
   const groupMemberEmployeeIds = form.members.map((m) => m.employee_id).filter(Boolean);
 
@@ -639,6 +647,7 @@ const BookTravel = ({ editId = null }) => {
       // Only international flights carry a Special Requirement Amount.
       special_requirement_amount: isInternational ? (form.special_requirement_amount || null) : null,
       business_justification: form.business_justification || null,
+      travel_purpose: String(form.travel_purpose || '').trim() || null,
       use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0),
       // Submitting a saved draft fills in that same request (same ID).
       draft_id: editId ? null : (draftId || null),
@@ -858,6 +867,10 @@ const BookTravel = ({ editId = null }) => {
 
     if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !(savedAadhaar && useSavedAadhaar) && !(editId && editAadhaarOnFile)) {
       setError('Aadhaar Card copy is mandatory for flight bookings (Trip & Booking Details).');
+      return;
+    }
+    if (!isDraft && !String(form.travel_purpose || '').trim()) {
+      setError('Reason & Purpose of Travel is required (Booking For step).');
       return;
     }
     if (!isDraft && isInternational && !form.passport_remarks) {
@@ -1109,6 +1122,23 @@ const BookTravel = ({ editId = null }) => {
                 </div>
               </div>
             )}
+
+            {/* Reason & Purpose of Travel — mandatory for every booking type. */}
+            <div className="col-12">
+              <label className="form-label" htmlFor="travel_purpose">Reason &amp; Purpose of Travel <span className="text-danger">*</span></label>
+              <textarea
+                id="travel_purpose"
+                className="form-control"
+                rows="3"
+                name="travel_purpose"
+                value={form.travel_purpose || ''}
+                onChange={handleChange}
+                maxLength={TRAVEL_PURPOSE_MAX}
+                placeholder="Why is this trip needed? e.g. client meeting, site visit, training"
+                required
+              />
+              <div className="form-text">{String(form.travel_purpose || '').length}/{TRAVEL_PURPOSE_MAX} characters</div>
+            </div>
           </div>
         )}
 
@@ -1404,11 +1434,12 @@ const BookTravel = ({ editId = null }) => {
         {/* Final step — Review & Submit */}
         {step === totalSteps && (
           <div>
-                        <ApprovalRoutePanel profile={activeProfile} requestType={form.request_type} isGroup={isGroup} memberEmployeeIds={groupMemberEmployeeIds} businessHeadId={form.selected_business_head_id} />
+                        <ApprovalRoutePanel profile={activeProfile} requestType={form.request_type} isGroup={isGroup} memberEmployeeIds={groupMemberEmployeeIds} businessHeadId={form.selected_business_head_id} hotelRequired={showHotelOption && form.hotel_required} />
 
             <div className="mt-4">
               <h6 className="fw-semibold">Summary</h6>
               <ul className="list-unstyled small">
+                <li><strong>Reason &amp; Purpose of Travel:</strong> <span style={{ whiteSpace: 'pre-line' }}>{form.travel_purpose || '—'}</span></li>
                 <li><strong>Booking For:</strong> {isGroup ? `Group Booking (${form.members.length + 1} travelers)` : form.booking_for}</li>
                 {isGroup && (
                   <li>
