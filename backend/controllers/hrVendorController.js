@@ -44,11 +44,9 @@ const quoteServiceOf = (quote, travelRequest) => quote.service_type || quote.tra
 // Per the BRD's Quotation Rules: mandatory for International flights,
 // optional for Train/Domestic Flight, not required (no vendor step at
 // all) for Car/Taxi. This module sends/lists/finalizes quotations but
-// does not itself gate ticket upload — that guard (rejecting an
-// International-flight upload with no Finalized quotation, while
-// allowing Car/Train/Domestic Flight through with none) lives in
-// uploadTicketByHR in ticketsController.js, via
-// isQuotationMandatory() from utils/vendorTypes.js.
+// does not gate ticket upload: uploadTicketByHR (ticketsController.js)
+// accepts a ticket with no Finalized quotation for any service and
+// checks the entered amount against the policy limit instead.
 async function getTravelRequestOrFail(pool, requestId) {
   const request = pool.request();
   request.input('requestId', sql.Int, requestId);

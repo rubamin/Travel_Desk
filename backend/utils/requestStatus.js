@@ -17,7 +17,8 @@ const REQUEST_STATUSES = Object.freeze([
 // How a stored status is SHOWN to users (the DB values stay as they are).
 const STATUS_DISPLAY_LABELS = Object.freeze({
   'Pending HR': 'Pending Admin / HR',
-  'HR Approved': 'Admin / HR Approved'
+  'HR Approved': 'Admin / HR Approved',
+  'Ticket Uploaded': 'Booking Confirmed'
 });
 
 function statusDisplayLabel(status) {

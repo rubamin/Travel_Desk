@@ -436,6 +436,10 @@ const HRUploadTicket = () => {
   const [deviations, setDeviations] = useState([]);
   const [requestStatus, setRequestStatus] = useState(null);
   const [error, setError] = useState('');
+  // When several bookings still need a ticket, HR first picks how to
+  // upload: 'same' = one ticket for several bookings, 'multiple' = a
+  // separate ticket for each booking. null = not chosen yet.
+  const [uploadMode, setUploadMode] = useState(null);
   const redirectIfNoAccess = useNoAccessRedirect();
 
   const load = useCallback(async () => {
@@ -487,6 +491,15 @@ const HRUploadTicket = () => {
   const openItems = items.filter((i) => entriesFor(i).length === 0);
   const older = tickets.filter((t) => !t.item_type);
   const pendingCount = items.filter((i) => entriesFor(i).length === 0).length;
+  // The choice is shown only when 2+ bookings still need a ticket.
+  const chooseMode = !locked && openItems.length > 1;
+  // Per-booking cards: bookings that already have an entry are always
+  // shown (Replace / Delete / Approve). Bookings still waiting for a
+  // ticket are shown only in "multiple tickets" mode (or when there is
+  // just one left / no choice to make).
+  const visibleItems = chooseMode && uploadMode !== 'multiple'
+    ? items.filter((i) => entriesFor(i).length > 0)
+    : items;
 
   return (
     <div className="p-4">
@@ -524,11 +537,43 @@ const HRUploadTicket = () => {
         <div className="alert alert-light border">No bookings on this request are mapped to you.</div>
       )}
 
-      {!locked && openItems.length > 1 && (
+      {chooseMode && (
+        <div className="card border-0 shadow-sm mb-4">
+          <div className="card-body">
+            <h6 className="fw-semibold mb-1">How do you want to upload the tickets?</h6>
+            <p className="small text-muted mb-3">{openItems.length} bookings still need a ticket / document. Choose one option to continue.</p>
+            <div className="row g-3">
+              {[
+                { mode: 'same', title: 'Same ticket for multiple bookings', text: 'One PDF / confirmation covers several journeys, hotels or cars — upload it once.' },
+                { mode: 'multiple', title: 'Multiple tickets for multiple bookings', text: 'Each booking has its own ticket — upload one for every booking separately.' }
+              ].map((opt) => (
+                <div className="col-md-6" key={opt.mode}>
+                  <button
+                    type="button"
+                    className={`btn w-100 text-start p-3 h-100 ${uploadMode === opt.mode ? 'btn-primary' : 'btn-outline-primary'}`}
+                    onClick={() => setUploadMode(opt.mode)}
+                    aria-pressed={uploadMode === opt.mode}
+                  >
+                    <div className="d-flex align-items-start gap-2">
+                      <input type="radio" className="form-check-input mt-1" readOnly checked={uploadMode === opt.mode} tabIndex={-1} />
+                      <div>
+                        <div className="fw-semibold">{opt.title}</div>
+                        <div className="small">{opt.text}</div>
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {chooseMode && uploadMode === 'same' && (
         <BulkUploadCard requestId={id} items={openItems} policy={policy} vendors={vendors} onSaved={load} />
       )}
 
-      {items.map((item) => (
+      {visibleItems.map((item) => (
         <BookingCard
           key={`${item.itemType}-${item.itemId}`}
           requestId={id}

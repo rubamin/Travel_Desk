@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import StatusBadge from './StatusBadge';
 import { formatDate, formatTime, formatDateTime } from '../../utils/dateFormat';
 import { modeText, routeText } from '../../utils/requestRoute';
-import { REQUEST_STATUSES, statusLabel } from '../../utils/requestStatus';
+import { REQUEST_STATUSES, statusLabel, isApprovalComplete } from '../../utils/requestStatus';
 import { useColumnFilters, FilterRow, filterRows } from '../common/ColumnFilters';
 
 const tripDatesText = (row) => [
@@ -99,7 +99,11 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
               </td>
               <td>
                 <StatusBadge status={row.status} label={row.status_display} />
-                {row.policy_deviation ? <span className="badge bg-warning text-dark ms-1" title="Policy Deviation">PD</span> : null}
+                {row.policy_deviation ? (
+                  isApprovalComplete(row.status)
+                    ? <span className="badge bg-success ms-1" title="Policy Deviation — approved">PD Approved</span>
+                    : <span className="badge bg-warning text-dark ms-1" title="Policy Deviation — approval pending">PD</span>
+                ) : null}
                 {row.booking_deviation_status && (
                   <span
                     className={`badge ms-1 ${{ Pending: 'bg-danger', Rejected: 'bg-dark' }[row.booking_deviation_status] || 'bg-success'}`}

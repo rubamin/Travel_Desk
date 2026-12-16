@@ -37,4 +37,28 @@ async function resolvePolicyGrades(pool, employeeGrade, designation) {
   return [...new Set(candidates)];
 }
 
-module.exports = { resolvePolicyGrades };
+/**
+ * Sort key for an SAP grade code like "901-901": a SMALLER number is a
+ * HIGHER grade (same rule as approvalWorkflow.js resolveGroupApprovers).
+ * No grade -> Infinity (ranks last).
+ */
+function gradeRank(grade) {
+  const m = String(grade || '').match(/\d+/);
+  return m ? Number(m[0]) : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Group Booking: the traveler with the HIGHEST grade decides the policy
+ * for the whole group. `people` is in listing order (lead traveler first),
+ * so a tie goes to the lead traveler. Returns null when nobody has a grade.
+ */
+function pickHighestGrade(people) {
+  let best = null;
+  for (const person of people || []) {
+    if (!person || !person.grade) continue;
+    if (!best || gradeRank(person.grade) < gradeRank(best.grade)) best = person;
+  }
+  return best;
+}
+
+module.exports = { resolvePolicyGrades, gradeRank, pickHighestGrade };

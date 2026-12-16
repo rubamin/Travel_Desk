@@ -7,7 +7,6 @@ const { writeAuditLog } = require('../utils/auditLog');
 const { writeTicketFileToDisk } = require('../utils/ticketFiles');
 const { notify } = require('../utils/notificationService');
 const { ROLES } = require('../utils/rbac');
-const { isQuotationMandatory } = require('../utils/vendorTypes');
 const { rupees } = require('../utils/policyCaps');
 const {
   roleLabel, startTicketDeviation, advanceTicketDeviation, notifyMappedHrAdmins, businessHeadForRequest
@@ -324,21 +323,10 @@ const uploadTicketByHR = async (req, res) => {
       });
     }
 
-    // BRD §9: international flight tickets need a Finalized quotation.
-    // Remarks alone are always allowed.
-    if (req.file && serviceType === 'Flight-International' && isQuotationMandatory(travelRequest.trip_mode, travelRequest.flight_scope)) {
-      const finalizedQuoteCheck = await pool.request().input('requestId', sql.Int, id).query(`
-        SELECT TOP 1 q.quote_id FROM tbl_quotations q
-        INNER JOIN tbl_travel_requests r ON r.request_id = q.request_id
-        WHERE q.request_id = @requestId AND q.quote_status = 'Finalized'
-          AND COALESCE(q.service_type, q.travel_type, r.trip_mode) = 'Flight'
-      `);
-      if (finalizedQuoteCheck.recordset.length === 0) {
-        return res.status(409).json({
-          message: 'Vendor quotation is mandatory for international travel. Finalize a flight quotation before uploading the ticket.'
-        });
-      }
-    }
+    // A vendor quotation is NOT required to upload a ticket (any service,
+    // International flights included) — same as a remark-only entry.
+    // Without a finalized quotation the booking amount is required below
+    // and checked against the policy limit (deviation reason if above).
 
     const amountText = String(req.body?.amount ?? '').trim();
     const amount = amountText === '' ? null : Number(amountText);

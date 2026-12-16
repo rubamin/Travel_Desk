@@ -20,9 +20,12 @@ const { resolvePolicyGrades } = require('./gradePolicy');
  * @param {string} employeeGrade - tbl_employees.grade
  * @param {string} requestType - 'Car'|'Train'|'Flight-Domestic'|'Flight-International'
  * @param {number} budgetAmount
- * @returns {Promise<{isDeviation: boolean, reason: string|null, policy: object|null}>}
+ * @param {number} [travelerCount=1] - Group Booking: the budget covers every
+ *   traveler, so the per-person cap is multiplied by this.
+ * @returns {Promise<{isDeviation: boolean, reason: string|null, policy: object|null, maxTotal: number|null}>}
  */
-async function validatePolicy(pool, employeeGrade, requestType, budgetAmount) {
+async function validatePolicy(pool, employeeGrade, requestType, budgetAmount, travelerCount = 1) {
+  const count = Math.max(1, Number(travelerCount) || 1);
   // Employee grade -> policy grade via tbl_grade_policy_mapping (see
   // utils/gradePolicy.js); falls back to the raw grade.
   const gradeCandidates = await resolvePolicyGrades(pool, employeeGrade);
@@ -59,15 +62,17 @@ async function validatePolicy(pool, employeeGrade, requestType, budgetAmount) {
     };
   }
 
-  if (policy.max_amount !== null && Number(budgetAmount) > Number(policy.max_amount)) {
+  const maxTotal = policy.max_amount === null ? null : Number(policy.max_amount) * count;
+  if (maxTotal !== null && Number(budgetAmount) > maxTotal) {
     return {
       isDeviation: true,
-      reason: `Budget amount (${budgetAmount}) exceeds the policy cap of ${policy.max_amount} for grade "${employeeGrade}" on ${requestType}.`,
-      policy
+      reason: `Budget amount (${budgetAmount}) exceeds the policy cap of ${maxTotal}${count > 1 ? ` (${policy.max_amount} x ${count} travelers)` : ''} for grade "${employeeGrade}" on ${requestType}.`,
+      policy,
+      maxTotal
     };
   }
 
-  return { isDeviation: false, reason: null, policy };
+  return { isDeviation: false, reason: null, policy, maxTotal };
 }
 
 module.exports = { validatePolicy };

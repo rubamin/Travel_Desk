@@ -117,8 +117,9 @@ const SendForQuotation = () => {
           {isMandatory && (
             <p className="text-muted mb-0">
               Select one or more vendors whose type matches this request's mode.
-              Vendor quotation is mandatory for international travel — a quotation
-              must be finalized before a ticket can be uploaded.
+              Vendor quotation is recommended for international travel. You can also
+              go straight to <Link to={`/hr/requests/${id}/upload-ticket`}>ticket upload</Link> —
+              the amount you enter there is checked against the policy limit.
             </p>
           )}
         </div>
@@ -142,8 +143,8 @@ const SendForQuotation = () => {
 
       {isMandatory && (
         <div className="alert alert-warning mb-3">
-          Vendor quotation is mandatory for international travel. Ticket upload will
-          stay unavailable for this request until a quotation is finalized.
+          Vendor quotation is recommended for international travel, but not required —
+          a ticket can be uploaded without it (amount is then checked against the policy).
         </div>
       )}
 

@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { sql, connectDB } = require('../config/db');
 const { columnFilterSql } = require('../utils/columnFilters');
 const { canBookOnBehalf, GROUP_MAX_COMPANIONS, ROLES } = require('../utils/rbac');
@@ -6,6 +8,7 @@ const { writeAuditLog } = require('../utils/auditLog');
 const { parsePagination, buildPaginatedResponse, hasListFilters } = require('../utils/pagination');
 const { getEmployeeProfileById, resolveApproverForEmployee } = require('../utils/employeeProfile');
 const { validatePolicy } = require('../utils/policyValidation');
+const { pickHighestGrade } = require('../utils/gradePolicy');
 const { validateAttachmentFiles, writeAttachmentFilesToDisk, insertAttachmentRows } = require('../utils/attachments');
 const { getSavedDocumentForAttach } = require('../utils/savedDocuments');
 const { findProfitCenter, notInOrgMasterMessage } = require('../utils/orgLookup');
@@ -110,26 +113,66 @@ function deriveRequestType(tripMode, flightScope) {
  * there's nothing to check (no budget amount, no resolvable traveler
  * grade, or no policy row configured for this grade+type).
  */
-async function getBudgetCheck(pool, { requesterCode, targetEmployeeCode, tripMode, flightScope, budgetAmount }) {
+async function getBudgetCheck(pool, { requestId, bookingFor, requesterCode, targetEmployeeCode, tripMode, flightScope, budgetAmount }) {
   if (budgetAmount === null || budgetAmount === undefined) return null;
 
   const travelerCode = targetEmployeeCode || requesterCode;
   if (!travelerCode) return null;
 
-  const gradeLookup = await pool.request().input('code', sql.VarChar, travelerCode).query(
-    'SELECT grade FROM tbl_employees WHERE employee_code = @code'
-  );
-  const grade = gradeLookup.recordset[0]?.grade;
+  let grade;
+  let travelerCount = 1;
+  if (bookingFor === 'Group' && requestId) {
+    // HIGHEST GRADE RULE — same as at submission.
+    const group = await getStoredGroupPolicyGrade(pool, requestId, requesterCode);
+    grade = group.grade;
+    travelerCount = group.travelerCount;
+  } else {
+    const gradeLookup = await pool.request().input('code', sql.VarChar, travelerCode).query(
+      'SELECT grade FROM tbl_employees WHERE employee_code = @code'
+    );
+    grade = gradeLookup.recordset[0]?.grade;
+  }
   if (!grade) return null;
 
   const requestType = deriveRequestType(tripMode, flightScope);
-  const { policy } = await validatePolicy(pool, grade, requestType, budgetAmount);
+  const { policy, maxTotal } = await validatePolicy(pool, grade, requestType, budgetAmount, travelerCount);
   if (!policy || policy.max_amount === null) return null;
 
   return {
-    maxAmount: Number(policy.max_amount),
-    isOverBudget: Number(budgetAmount) > Number(policy.max_amount)
+    maxAmount: maxTotal,
+    isOverBudget: Number(budgetAmount) > maxTotal
   };
+}
+
+/**
+ * Group Booking — HIGHEST GRADE RULE: the grade (smallest SAP grade
+ * number) of the highest-grade employee among `employeeIds`. Visitors
+ * have no grade and never decide. Returns null when nobody has a grade.
+ */
+async function getGroupPolicyGrade(pool, employeeIds) {
+  const ids = [...new Set((employeeIds || []).map(Number).filter(Boolean))];
+  if (ids.length === 0) return null;
+  const rows = (await pool.request().query(
+    `SELECT id, grade FROM tbl_employees WHERE id IN (${ids.join(',')})`
+  )).recordset;
+  // Keep the given order (lead traveler first) so a tie goes to them.
+  const people = ids.map((id) => rows.find((r) => r.id === id)).filter(Boolean);
+  return pickHighestGrade(people)?.grade || null;
+}
+
+/** Same as getGroupPolicyGrade, for a saved group request. */
+async function getStoredGroupPolicyGrade(pool, requestId, requesterCode) {
+  const lead = (await pool.request().input('code', sql.VarChar, requesterCode)
+    .query('SELECT id FROM tbl_employees WHERE employee_code = @code')).recordset[0]?.id;
+  let members = [];
+  try {
+    members = (await pool.request().input('id', sql.Int, requestId)
+      .query('SELECT employee_id FROM tbl_travel_request_members WHERE request_id = @id')).recordset;
+  } catch (error) {
+    if (error.number !== 208) throw error;
+  }
+  const grade = await getGroupPolicyGrade(pool, [lead, ...members.map((m) => m.employee_id)]);
+  return { grade, travelerCount: 1 + members.length };
 }
 
 // HR Admin's slice-of-a-request match (HR_ADMIN_MATCH_EXISTS) lives in
@@ -362,6 +405,8 @@ const listRequests = async (req, res) => {
     for (const row of rows) {
       // eslint-disable-next-line no-await-in-loop
       const budgetCheck = await getBudgetCheck(pool, {
+        requestId: row.request_id,
+        bookingFor: row.booking_for,
         requesterCode: row.requester_code,
         targetEmployeeCode: row.target_employee_code,
         tripMode: row.trip_mode,
@@ -568,6 +613,8 @@ const getRequestById = async (req, res) => {
     `);
 
     const budgetCheck = await getBudgetCheck(pool, {
+      requestId: travelRequest.request_id,
+      bookingFor: travelRequest.booking_for,
       requesterCode: travelRequest.requester_code,
       targetEmployeeCode: travelRequest.target_employee_code,
       tripMode: travelRequest.trip_mode,
@@ -1029,6 +1076,10 @@ function validateGroupMembers(members, requestType) {
     if (requestType === 'Flight-International' && !isEmployee && !member.passport_number) {
       return `${label}: Passport number is mandatory for international flight bookings.`;
     }
+    if ((requestType === 'Flight-Domestic' || requestType === 'Flight-International')
+      && !isEmployee && !String(member.frequent_flyer_number || '').trim()) {
+      return `${label}: Frequent Flyer Number is mandatory for flight bookings.`;
+    }
   }
   return null;
 }
@@ -1067,13 +1118,16 @@ async function resolveGroupMembersAndApprover(pool, payload, requesterUserId) {
         // Age from the employee's Date of Birth (admin-maintained) wins.
         age_years: profile.age_years ?? (member.age_years || null),
         booking_name_aadhaar: member.booking_name_aadhaar || profile.name_as_per_aadhaar || null,
-        frequent_flyer_number: member.frequent_flyer_number || null,
+        frequent_flyer_number: member.frequent_flyer_number || profile.frequent_flyer_number || null,
         passport_number: member.passport_number || profile.passport_number || null,
         remarks: member.remarks || null
       });
       const added = resolvedMembers[resolvedMembers.length - 1];
       if (payload.request_type === 'Train' && !added.age_years) {
         return { error: `${label}: Age is mandatory for train bookings (no Date of Birth on file for ${profile.employee_name} — type the age).` };
+      }
+      if ((payload.request_type === 'Flight-Domestic' || payload.request_type === 'Flight-International') && !added.frequent_flyer_number) {
+        return { error: `${label}: Frequent Flyer Number is mandatory for flight bookings — type it for ${profile.employee_name}.` };
       }
       if (payload.request_type === 'Flight-International' && !added.passport_number) {
         return { error: `${label}: Passport number is mandatory — ${profile.employee_name} has none in their profile, type it.` };
@@ -1307,7 +1361,9 @@ const createTravelRequest = async (req, res) => {
   }
 
   const aadhaarFile = req.files?.aadhaar?.[0];
-  const extraFiles = req.files?.attachments || [];
+  const passportFiles = req.files?.passport || [];
+  // The passport copy is stored like any other attachment.
+  const extraFiles = [...(req.files?.attachments || []), ...passportFiles];
 
   try {
     validateAttachmentFiles([...(aadhaarFile ? [aadhaarFile] : []), ...extraFiles]);
@@ -1433,9 +1489,19 @@ const createTravelRequest = async (req, res) => {
       savedAadhaar = await getSavedDocumentForAttach(pool, approverEmployeeId, 'Aadhaar');
     }
     let aadhaarOnFile = false;
-    if (editId && aadhaarRequired && !aadhaarFile && !savedAadhaar) {
-      aadhaarOnFile = (await pool.request().input('id', sql.Int, editId)
+    // Edited request, or a draft whose Aadhaar was saved with it.
+    if (fillId && aadhaarRequired && !aadhaarFile && !savedAadhaar) {
+      aadhaarOnFile = (await pool.request().input('id', sql.Int, fillId)
         .query("SELECT COUNT(*) AS c FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'")).recordset[0]?.c > 0;
+    }
+    // International flight: a passport copy is mandatory on submission
+    // (an edited request already carries the one sent the first time).
+    // A draft may already carry the passport copy (saved with the draft).
+    const draftHasPassport = draftId && passportFiles.length === 0
+      ? (await listDraftFiles(pool, draftId)).some((f) => f.kind === 'passport')
+      : false;
+    if (payload.request_type === 'Flight-International' && !payload.isDraft && !editId && passportFiles.length === 0 && !draftHasPassport) {
+      return res.status(400).json({ message: 'Passport Copy is mandatory for international flight bookings — attach it.' });
     }
     if (aadhaarRequired && !payload.isDraft && !aadhaarFile && !savedAadhaar && !aadhaarOnFile) {
       return res.status(400).json({
@@ -1450,7 +1516,14 @@ const createTravelRequest = async (req, res) => {
     // booking above / outside policy goes through the Policy Deviation
     // workflow set by the Main Admin (utils/approvalWorkflow.js).
     let policyDeviation = false;
-    if (payload.booking_for !== 'Visitor') {
+    if (payload.booking_for === 'Group') {
+      // HIGHEST GRADE RULE: the highest-grade traveler's policy applies to
+      // the whole group; the budget is for everyone, so the cap is that
+      // grade's per-person cap x travelers.
+      const grade = await getGroupPolicyGrade(pool, [approverEmployeeId, ...groupMembers.map((m) => m.employee_id)]);
+      const { isDeviation } = await validatePolicy(pool, grade, payload.request_type, payload.budget_amount || 0, 1 + groupMembers.length);
+      policyDeviation = isDeviation;
+    } else if (payload.booking_for !== 'Visitor') {
       const travelerProfile = await getEmployeeProfileById(pool, approverEmployeeId);
       const { isDeviation } = await validatePolicy(pool, travelerProfile?.grade, payload.request_type, payload.budget_amount || 0);
       policyDeviation = isDeviation;
@@ -1688,6 +1761,11 @@ const createTravelRequest = async (req, res) => {
           isPasteScreenshot: false
         });
       }
+      // A new Aadhaar replaces the one saved with the draft.
+      if (draftId && (aadhaarFile || savedAadhaar)) {
+        await new sql.Request(transaction).input('id', sql.Int, requestId)
+          .query("DELETE FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'");
+      }
       await insertAttachmentRows(transaction, requestId, req.user.userId, writtenFiles);
 
       await transaction.commit();
@@ -1798,7 +1876,14 @@ const saveFormDraft = async (req, res) => {
     const type = REQUEST_TYPE_MAP[form.request_type] ? form.request_type : 'Car';
     const { trip_mode, flight_scope } = REQUEST_TYPE_MAP[type];
     const legs = Array.isArray(form.legs) ? form.legs : [];
-    const first = legs[0] || {};
+    let first = legs[0] || {};
+    // The route is kept on the draft only once the first journey / car
+    // has a start date & time — until then My Requests shows no cities
+    // (a car also starts pre-filled as Vadodara -> Halol, which the user
+    // may never have chosen). The full form stays in draft_form.
+    if (!validDateOrNull(first.departure_datetime)) {
+      first = { ...first, from_city: null, to_city: null };
+    }
     const tripType = type === 'Car'
       ? (legs.length > 1 ? 'Multi-city' : 'One-way')
       : (['One-way', 'Round-trip', 'Multi-city'].includes(form.trip_type) ? form.trip_type : 'One-way');
@@ -1898,6 +1983,106 @@ const saveFormDraft = async (req, res) => {
  * GET /api/requests/:id/draft-form
  * The Book Travel form saved with a draft, to continue where it was left.
  */
+/**
+ * Files attached to a Book Travel draft (tbl_attachments rows on the
+ * draft request). kind: 'aadhaar' | 'passport' | 'extra' — a passport
+ * copy is an 'Other' attachment whose stored name carries "-passport__".
+ */
+const draftFileKind = (row) => {
+  if (row.file_type === 'Aadhaar') return 'aadhaar';
+  return /[\/]\d+-passport__[^\/]*$/.test(row.file_path || '') ? 'passport' : 'extra';
+};
+
+async function listDraftFiles(pool, requestId) {
+  const rows = (await pool.request().input('id', sql.Int, requestId).query(`
+    SELECT attachment_id, file_type, file_path, original_name, mime_type, file_size_bytes, uploaded_at
+    FROM tbl_attachments WHERE request_id = @id AND visa_req_id IS NULL ORDER BY attachment_id
+  `)).recordset;
+  return rows.map((r) => ({
+    attachment_id: r.attachment_id,
+    kind: draftFileKind(r),
+    original_name: r.original_name,
+    mime_type: r.mime_type,
+    file_size_bytes: r.file_size_bytes,
+    uploaded_at: r.uploaded_at
+  }));
+}
+
+async function removeAttachmentRows(pool, requestId, whereSql, inputs = {}) {
+  const q = pool.request().input('id', sql.Int, requestId);
+  Object.entries(inputs).forEach(([k, v]) => q.input(k, sql.Int, v));
+  const rows = (await q.query(`
+    DELETE FROM tbl_attachments OUTPUT deleted.file_path
+    WHERE request_id = @id AND ${whereSql}
+  `)).recordset;
+  // Saved-document Aadhaar rows point at uploads/employee-documents —
+  // only files under this request's own folder are removed from disk.
+  const own = path.join('uploads', 'requests', String(requestId)) + path.sep;
+  await Promise.all(rows
+    .filter((r) => r.file_path && path.normalize(r.file_path).startsWith(own))
+    .map((r) => fs.promises.unlink(path.join(__dirname, '..', r.file_path)).catch(() => {})));
+}
+
+/**
+ * POST /api/requests/:id/draft-files   (multipart: aadhaar, attachments, passport)
+ * Keeps the files picked on Book Travel with the draft, so they are
+ * still there when the draft is continued and are part of the request
+ * when it is submitted. A new Aadhaar replaces the draft's old one.
+ */
+const uploadDraftFiles = async (req, res) => {
+  const aadhaarFile = req.files?.aadhaar?.[0];
+  const extraFiles = req.files?.attachments || [];
+  const passportFiles = req.files?.passport || [];
+  const all = [...(aadhaarFile ? [aadhaarFile] : []), ...extraFiles, ...passportFiles];
+  if (all.length === 0) return res.status(400).json({ message: 'No file to save.' });
+  try {
+    validateAttachmentFiles(all);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+  try {
+    const pool = await connectDB();
+    const id = Number(req.params.id);
+    const owned = await loadOwnedFormDraft(pool, id, req.user.employeeId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+
+    const written = await writeAttachmentFilesToDisk(id, [
+      ...(aadhaarFile ? [{ file: aadhaarFile, fileType: 'Aadhaar', isPasteScreenshot: false }] : []),
+      ...extraFiles.map((file) => ({ file, fileType: 'Other', isPasteScreenshot: file.originalname?.startsWith('pasted-') })),
+      ...passportFiles.map((file) => ({ file, fileType: 'Other', isPasteScreenshot: false, tag: 'passport' }))
+    ]);
+    if (aadhaarFile) await removeAttachmentRows(pool, id, "file_type = 'Aadhaar'");
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    try {
+      await insertAttachmentRows(tx, id, req.user.userId, written);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    }
+    return res.status(200).json({ files: await listDraftFiles(pool, id) });
+  } catch (error) {
+    console.error('Failed to save draft files:', error);
+    return res.status(500).json({ message: 'Server error while saving the files.' });
+  }
+};
+
+/** DELETE /api/requests/:id/draft-files/:attachmentId — remove one file from a draft. */
+const deleteDraftFile = async (req, res) => {
+  try {
+    const pool = await connectDB();
+    const id = Number(req.params.id);
+    const owned = await loadOwnedFormDraft(pool, id, req.user.employeeId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    await removeAttachmentRows(pool, id, 'attachment_id = @attachmentId', { attachmentId: Number(req.params.attachmentId) || 0 });
+    return res.status(200).json({ files: await listDraftFiles(pool, id) });
+  } catch (error) {
+    console.error('Failed to remove draft file:', error);
+    return res.status(500).json({ message: 'Server error while removing the file.' });
+  }
+};
+
 const getFormDraft = async (req, res) => {
   try {
     const pool = await connectDB();
@@ -1907,7 +2092,8 @@ const getFormDraft = async (req, res) => {
       return res.status(404).json({ message: 'This draft was not saved from Book Travel — open it with Edit instead.' });
     }
     const saved = JSON.parse(owned.row.draft_form);
-    return res.status(200).json({ requestId: owned.row.request_id, step: saved.step || 1, form: saved.form || {}, savedAt: saved.savedAt || null });
+    const files = await listDraftFiles(pool, owned.row.request_id);
+    return res.status(200).json({ requestId: owned.row.request_id, step: saved.step || 1, form: saved.form || {}, savedAt: saved.savedAt || null, files });
   } catch (error) {
     console.error('Failed to load draft:', error);
     return res.status(500).json({ message: 'Server error while loading the draft.' });
@@ -2158,6 +2344,8 @@ module.exports = {
   deleteTravelRequest,
   saveFormDraft,
   getFormDraft,
+  uploadDraftFiles,
+  deleteDraftFile,
   getDashboardSummary,
   submitTravelRequest
 };

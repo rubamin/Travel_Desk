@@ -14,6 +14,7 @@ import { formatDate, formatTime, toLocalDateTimeValue } from '../utils/dateForma
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { daysBetween, deriveTripDates } from '../utils/tripDates';
 import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
+import { viewFile, requestFileUrl } from '../utils/fileAccess';
 
 /**
  * STEP STRUCTURE (redesigned — was a flat 5 steps for every booking type):
@@ -25,15 +26,10 @@ import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
  *      justification, and attachments — everything that used to be
  *      spread across the old "Request Type" / "Trip Details" /
  *      "Additional Info" steps, now in one step.
- *   3. International Flight Details — ONLY inserted when request_type
- *      is "Flight-International". Skipped entirely for Car, Train, and
- *      Flight-Domestic, which go straight from step 2 to Review.
- *   4 (or 3 for non-international). Review & Submit.
- *
- * So a normal booking is a clean 3-step flow, and choosing an
- * international flight in step 2 transparently inserts the 4th step the
- * moment it's selected — nothing extra to configure, the step list
- * below is just computed from the current request_type on every render.
+ *      International flights also show "International Flight Details"
+ *      (passport number, one Visa Remarks field, mandatory Passport Copy)
+ *      inside this step — there is no separate step for them any more.
+ *   3. Review & Submit.
  */
 const baseSteps = ['Booking For', 'Trip & Booking Details'];
 const reviewStep = 'Review & Submit';
@@ -57,6 +53,27 @@ const emptyLeg = (profile) => ({
 
 // A new car booking starts as Vadodara -> Halol (see utils/carCities.js).
 const emptyCarLeg = (profile) => ({ ...emptyLeg(profile), from_city: CAR_DEFAULT_FROM, to_city: CAR_DEFAULT_TO });
+
+// True once the user has entered something of their own — not just the
+// starting values (Car, Vadodara -> Halol) and the profile pre-fills.
+// Auto-save creates a draft only after this, so opening Travel Request
+// and clicking around never leaves an empty "Car Vadodara -> Halol" draft.
+const hasUserInput = (form, step) => {
+  if (!form) return false;
+  if (step > 1) return true;
+  if (form.request_type !== 'Car' || form.booking_for !== 'Self') return true;
+  if ((form.members || []).length > 0) return true;
+  const text = ['remarks', 'travel_purpose', 'business_justification', 'budget_amount', 'visitor_name', 'visitor_mobile'];
+  if (text.some((k) => String(form[k] ?? '').trim())) return true;
+  const flags = ['hotel_required', 'car_required', 'visa_required', 'advance_required', 'passport_required', 'gift_required'];
+  if (flags.some((k) => Boolean(form[k]))) return true;
+  const legs = form.legs || [];
+  if (legs.length > 1) return true;
+  return legs.some((l) => (l.from_city && l.from_city !== CAR_DEFAULT_FROM)
+    || (l.to_city && l.to_city !== CAR_DEFAULT_TO)
+    || l.departure_datetime || l.arrival_datetime || l.pickup_address || l.drop_address
+    || String(l.remarks || '').trim());
+};
 
 // Advance for international trips: how the traveler wants it. Saved in
 // advance_remarks as "Cash Currency, Card — <remarks>".
@@ -129,6 +146,23 @@ function propagateRoute(legs, index, oldLeg, newLeg) {
 // Aadhaar copy is only needed for flights (mirrors the backend rule).
 const AADHAAR_REQUIRED_TYPES = ['Flight-Domestic', 'Flight-International'];
 
+
+// Files already saved with the draft (on the server): name, View, Remove.
+const DraftFileList = ({ files, requestId, onRemove, note }) => {
+  if (!files || files.length === 0) return null;
+  return (
+    <div className="border rounded p-2 mt-2 bg-light small">
+      <div className="text-muted mb-1">{note || 'Saved with this draft:'}</div>
+      {files.map((f) => (
+        <div key={f.attachment_id} className="d-flex align-items-center gap-2 py-1">
+          <span className="text-truncate me-auto" title={f.original_name}>{f.original_name || 'File'}</span>
+          <button type="button" className="btn btn-sm btn-link p-0" onClick={() => viewFile(requestFileUrl(requestId, 'attachment', f.attachment_id))}>View</button>
+          <button type="button" className="btn btn-sm btn-link text-danger p-0" onClick={() => onRemove(f)}>Remove</button>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 const initialFormState = {
   booking_for: 'Self',
@@ -322,6 +356,15 @@ const BookTravel = ({ editId = null }) => {
   const [aadhaarFiles, setAadhaarFiles] = useState([]);
   const [extraFiles, setExtraFiles] = useState([]);
   const [passportFiles, setPassportFiles] = useState([]);
+  // Files already saved with the draft on the server (kind: aadhaar /
+  // passport / extra). Picked files are uploaded to the draft by the
+  // auto-save, then listed here — so they are still there when the draft
+  // is continued, and are part of the request when it is submitted.
+  const [draftFiles, setDraftFiles] = useState([]);
+  const uploadingRef = useRef(false);
+  const draftAadhaar = draftFiles.find((f) => f.kind === 'aadhaar') || null;
+  const draftPassports = draftFiles.filter((f) => f.kind === 'passport');
+  const draftExtras = draftFiles.filter((f) => f.kind === 'extra');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
@@ -338,11 +381,19 @@ const BookTravel = ({ editId = null }) => {
   const needsCarAddOnOption = form.request_type === 'Train' || form.request_type === 'Flight-Domestic';
   const showHotelOption = needsCarAddOnOption;
 
-  const stepLabels = useMemo(
-    () => (isInternational ? [...baseSteps, 'International Flight Details', reviewStep] : [...baseSteps, reviewStep]),
-    [isInternational]
-  );
+  // International flight details (passport, visa) are part of step 2 —
+  // no extra step any more.
+  const stepLabels = useMemo(() => [...baseSteps, reviewStep], []);
   const totalSteps = stepLabels.length;
+
+  // International flight: passport number + passport copy are mandatory.
+  // A request being edited may already carry its passport copy.
+  const internationalError = () => {
+    if (!isInternational) return '';
+    if (!isGroup && !String(form.passport_remarks || '').trim()) return 'Passport Number is mandatory for international flight bookings.';
+    if (passportFiles.length === 0 && draftPassports.length === 0 && !editId) return 'Passport Copy is mandatory for international flight bookings — attach it.';
+    return '';
+  };
 
   // If the request type changes such that the current step no longer
   // exists (e.g. switching away from Flight-International while sitting
@@ -582,7 +633,7 @@ const BookTravel = ({ editId = null }) => {
         next = 1;
         setError(step1Hint || 'Complete the Booking For details first.');
       } else if (step <= 2 && next > 2) {
-        const problem = step2Error();
+        const problem = step2Error() || internationalError();
         if (problem) { next = 2; setError(problem); }
       }
     }
@@ -635,11 +686,11 @@ const BookTravel = ({ editId = null }) => {
       car_required: needsCarAddOnOption && form.car_required,
       cars: needsCarAddOnOption && form.car_required ? form.cars : [],
       budget_amount: form.budget_amount || null,
-      visa_required: form.visa_required,
+      visa_required: isInternational ? true : form.visa_required,
       visa_remarks: form.visa_remarks || null,
       advance_required: form.advance_required,
       advance_remarks: form.advance_required ? (advanceRemarksText(form) || null) : null,
-      passport_required: form.passport_required,
+      passport_required: isInternational ? true : form.passport_required,
       passport_remarks: form.passport_remarks || null,
       gift_required: form.gift_required,
       gift_remarks: form.gift_remarks || null,
@@ -648,7 +699,7 @@ const BookTravel = ({ editId = null }) => {
       special_requirement_amount: isInternational ? (form.special_requirement_amount || null) : null,
       business_justification: form.business_justification || null,
       travel_purpose: String(form.travel_purpose || '').trim() || null,
-      use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0),
+      use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0 && !draftAadhaar),
       // Submitting a saved draft fills in that same request (same ID).
       draft_id: editId ? null : (draftId || null),
       // Edit: replace this same request (Draft / Needs More Info).
@@ -681,7 +732,7 @@ const BookTravel = ({ editId = null }) => {
   const localKey = user?.userId ? `td_book_draft_${user.userId}` : null;
 
   const snapshot = (f, st) => JSON.stringify({ step: st, form: f });
-  latestRef.current = { form, step, draftId, localKey, result, submitting };
+  latestRef.current = { form, step, draftId, localKey, result, submitting, editId, aadhaarFiles, extraFiles, passportFiles };
 
   const clearLocalDraft = useCallback(() => {
     dirtyRef.current = false;
@@ -694,6 +745,7 @@ const BookTravel = ({ editId = null }) => {
   const startNewBooking = () => {
     clearLocalDraft();
     setDraftId(null);
+    setDraftFiles([]);
     setDraftSavedAt(null);
     setDraftNotice(null);
     setForm({ ...initialFormState, client_key: newClientKey(), profit_center: selfProfile?.profit_center || '' });
@@ -757,6 +809,7 @@ const BookTravel = ({ editId = null }) => {
     };
     const fromServer = (id, note) => api.get(`/requests/${id}/draft-form`).then((r) => {
       apply({ form: r.data.form, step: r.data.step }, r.data.requestId, r.data.savedAt, note);
+      if (!cancelled) setDraftFiles(r.data.files || []);
     });
 
     (async () => {
@@ -799,14 +852,49 @@ const BookTravel = ({ editId = null }) => {
     } catch (e) { /* storage full / blocked */ }
   }, [form, step, draftId, draftReady, localKey, result]);
 
+  // Uploads the files picked on the form to the draft, then lists them
+  // as saved with the draft (and takes them off the "to upload" lists).
+  const uploadPendingFiles = async (requestId, cur) => {
+    const aadhaar = cur.aadhaarFiles.slice(0, 1);
+    const extra = cur.extraFiles;
+    const passport = cur.passportFiles;
+    if (aadhaar.length + extra.length + passport.length === 0 || uploadingRef.current) return;
+    uploadingRef.current = true;
+    try {
+      const fd = new FormData();
+      aadhaar.forEach((f) => fd.append('aadhaar', f));
+      extra.forEach((f) => fd.append('attachments', f));
+      passport.forEach((f) => fd.append('passport', f));
+      const res = await api.post(`/requests/${requestId}/draft-files`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      setDraftFiles(res.data.files || []);
+      setAadhaarFiles((prev) => prev.filter((f) => !aadhaar.includes(f)));
+      setExtraFiles((prev) => prev.filter((f) => !extra.includes(f)));
+      setPassportFiles((prev) => prev.filter((f) => !passport.includes(f)));
+    } finally {
+      uploadingRef.current = false;
+    }
+  };
+
   const saveDraft = useCallback(async ({ silent = false } = {}) => {
     const cur = latestRef.current;
     const snap = snapshot(cur.form, cur.step);
-    if (silent && (!readyRef.current || !cur.form?.client_key || !dirtyRef.current || snap === lastSavedRef.current || cur.result || cur.submitting)) return;
+    // Files picked but not yet saved with the draft (never while editing a submitted request).
+    const hasPendingFiles = !cur.editId && (cur.aadhaarFiles.length + cur.extraFiles.length + cur.passportFiles.length) > 0;
+    if (silent && (!readyRef.current || !cur.form?.client_key || cur.result || cur.submitting)) return;
+    if (silent && !hasPendingFiles && (!dirtyRef.current || snap === lastSavedRef.current)) return;
+    // Nothing entered yet: don't create a draft (an existing one keeps saving).
+    if (silent && !cur.draftId && !hasPendingFiles && !hasUserInput(cur.form, cur.step)) return;
     if (!silent) { setError(''); setSavingDraft(true); }
     try {
       const r = await api.put('/requests/draft-form', { draftId: cur.draftId, step: cur.step, form: cur.form });
       lastSavedRef.current = snap;
+      if (hasPendingFiles) {
+        try {
+          await uploadPendingFiles(r.data.requestId, cur);
+        } catch (fileErr) {
+          if (!silent) throw fileErr;
+        }
+      }
       setDraftId(r.data.requestId);
       setDraftSavedAt(r.data.savedAt);
       try { if (cur.localKey) localStorage.setItem(cur.localKey, JSON.stringify({ form: cur.form, step: cur.step, draftId: r.data.requestId, savedAt: r.data.savedAt })); } catch (e) { /* ignore */ }
@@ -817,11 +905,31 @@ const BookTravel = ({ editId = null }) => {
     } catch (err) {
       if (!silent) setError(err.response?.data?.message || 'Could not save the draft.');
       // Draft deleted / submitted somewhere else: next save makes a new one.
-      if ([403, 404, 409].includes(err.response?.status)) setDraftId(null);
+      if ([403, 404, 409].includes(err.response?.status)) { setDraftId(null); setDraftFiles([]); }
     } finally {
       if (!silent) setSavingDraft(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A file picked on the form is saved with the draft shortly after.
+  useEffect(() => {
+    if (!draftReady || editId || result) return undefined;
+    if (aadhaarFiles.length + extraFiles.length + passportFiles.length === 0) return undefined;
+    const t = setTimeout(() => saveDraft({ silent: true }), 1500);
+    return () => clearTimeout(t);
+  }, [aadhaarFiles, extraFiles, passportFiles, draftReady, editId, result, saveDraft]);
+
+  const removeDraftFile = async (file) => {
+    // eslint-disable-next-line no-alert
+    if (!draftId || !window.confirm(`Remove "${file.original_name || 'this file'}" from the draft?`)) return;
+    try {
+      const res = await api.delete(`/requests/${draftId}/draft-files/${file.attachment_id}`);
+      setDraftFiles(res.data.files || []);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Could not remove the file.');
+    }
+  };
 
   // Auto-save on the server 5 seconds after the last change.
   useEffect(() => {
@@ -837,6 +945,7 @@ const BookTravel = ({ editId = null }) => {
       const cur = latestRef.current;
       const snap = snapshot(cur.form, cur.step);
       if (!readyRef.current || !cur.form?.client_key || !dirtyRef.current || snap === lastSavedRef.current || cur.result || cur.submitting) return;
+      if (!cur.draftId && !hasUserInput(cur.form, cur.step)) return;
       const token = localStorage.getItem('td_token');
       if (!token) return;
       try {
@@ -865,7 +974,11 @@ const BookTravel = ({ editId = null }) => {
   const handleSubmit = async (isDraft = false) => {
     setError('');
 
-    if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !(savedAadhaar && useSavedAadhaar) && !(editId && editAadhaarOnFile)) {
+    if (uploadingRef.current) {
+      setError('Your files are still being saved with the draft — try again in a moment.');
+      return;
+    }
+    if (!isDraft && aadhaarRequired && aadhaarFiles.length === 0 && !draftAadhaar && !(savedAadhaar && useSavedAadhaar) && !(editId && editAadhaarOnFile)) {
       setError('Aadhaar Card copy is mandatory for flight bookings (Trip & Booking Details).');
       return;
     }
@@ -873,8 +986,8 @@ const BookTravel = ({ editId = null }) => {
       setError('Reason & Purpose of Travel is required (Booking For step).');
       return;
     }
-    if (!isDraft && isInternational && !form.passport_remarks) {
-      setError('Passport number is mandatory for international flight bookings.');
+    if (!isDraft && internationalError()) {
+      setError(`${internationalError()} (Trip & Booking Details)`);
       return;
     }
     if (!form.profit_center) {
@@ -904,7 +1017,7 @@ const BookTravel = ({ editId = null }) => {
       formData.append('requestData', JSON.stringify(buildRequestData(isDraft)));
       if (aadhaarRequired && aadhaarFiles[0]) formData.append('aadhaar', aadhaarFiles[0]);
       extraFiles.forEach((file) => formData.append('attachments', file));
-      passportFiles.forEach((file) => formData.append('attachments', file));
+      if (isInternational) passportFiles.forEach((file) => formData.append('passport', file));
 
       const response = await api.post('/requests', formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
@@ -979,7 +1092,7 @@ const BookTravel = ({ editId = null }) => {
         <div className="alert alert-info d-flex flex-wrap align-items-center gap-2">
           <span className="me-auto">
             {draftNotice}
-            {(aadhaarFiles.length + extraFiles.length + passportFiles.length) === 0 && ' Files are not kept in a draft — attach them again before you submit.'}
+            {draftFiles.length > 0 && ` ${draftFiles.length} attached file${draftFiles.length === 1 ? ' is' : 's are'} saved with it.`}
           </span>
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={startNewBooking}>Start a new booking instead</button>
           <button type="button" className="btn-close" aria-label="Close" onClick={() => setDraftNotice(null)} />
@@ -1157,7 +1270,7 @@ const BookTravel = ({ editId = null }) => {
               </select>
               {isInternational && (
                 <div className="form-text text-primary fw-semibold">
-                  An extra "International Flight Details" step has been added below for passport &amp; visa info.
+                  Fill in the International Flight Details (passport &amp; visa) further down this page.
                 </div>
               )}
             </div>
@@ -1306,10 +1419,57 @@ const BookTravel = ({ editId = null }) => {
                   <input type="number" className="form-control" name="budget_amount" value={form.budget_amount} onChange={handleChange} />
                 </div>
 
+                {/* International Flight Details — passport + visa (was a
+                    separate step 3). Visa and passport are always required
+                    for international flights, so they have no tick box:
+                    one Visa Remarks field, and the Passport Number /
+                    Passport Copy are mandatory. */}
+                <div className="col-12">
+                  <div className="border rounded p-3 bg-light">
+                    <h6 className="fw-semibold mb-1">International Flight Details</h6>
+                    <div className="small text-muted mb-3">Valid passport &amp; visa details are required for international flights.</div>
+                    <div className="row g-3">
+                      <div className="col-md-6">
+                        {isGroup ? (
+                          <>
+                            <label className="form-label">Passport Numbers</label>
+                            <div className="form-control-plaintext small text-muted">
+                              Entered for every traveler in Traveler Details above.
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <label className="form-label">Passport Number <span className="text-danger">*</span></label>
+                            <input className="form-control" name="passport_remarks" value={form.passport_remarks} onChange={handleChange} placeholder="e.g. Z1234567" required />
+                            {travelerProfile?.passport_number && form.passport_remarks === travelerProfile.passport_number && (
+                              <div className="form-text">From the traveler's My Profile.</div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <div className="col-md-6">
+                        <label className="form-label">Visa Remarks</label>
+                        <input className="form-control" name="visa_remarks" value={form.visa_remarks} onChange={handleChange} placeholder="e.g. Visa already valid until ..., or Visa on Arrival" />
+                      </div>
+                      <div className="col-12">
+                        <FileDropzone
+                          label={isGroup ? 'Passport Copy of every traveler (required)' : 'Passport Copy (required)'}
+                          multiple={isGroup}
+                          files={passportFiles}
+                          onChange={setPassportFiles}
+                          required={!editId && draftPassports.length === 0}
+                        />
+                        <DraftFileList files={draftPassports} requestId={draftId} onRemove={removeDraftFile} />
+                        {editId && passportFiles.length === 0 && (
+                          <div className="form-text">Attach a new passport copy only if you want to add / replace it.</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 {[
-                  ['visa_required', 'visa_remarks', 'Visa Required'],
                   ['advance_required', 'advance_remarks', 'Advance Required'],
-                  ['passport_required', 'passport_remarks', 'Passport Required'],
                   ['gift_required', 'gift_remarks', 'Gift Required']
                 ].map(([checkboxName, remarksName, label]) => (
                   <div className="col-12" key={checkboxName}>
@@ -1357,7 +1517,13 @@ const BookTravel = ({ editId = null }) => {
 
             {aadhaarRequired && (
             <div className="col-md-6">
-              {savedAadhaar && useSavedAadhaar ? (
+              {draftAadhaar && aadhaarFiles.length === 0 ? (
+                <>
+                  <label className="form-label d-block mb-1">Aadhaar Card <span className="text-danger">*</span></label>
+                  <DraftFileList files={[draftAadhaar]} requestId={draftId} onRemove={removeDraftFile} />
+                  <div className="form-text">To replace it, remove it and attach another one.</div>
+                </>
+              ) : savedAadhaar && useSavedAadhaar ? (
                 <div className="border rounded p-2 bg-light">
                   <label className="form-label d-block mb-1">Aadhaar Card <span className="text-danger">*</span></label>
                   <div className="d-flex justify-content-between align-items-center">
@@ -1387,46 +1553,7 @@ const BookTravel = ({ editId = null }) => {
             )}
             <div className="col-md-6">
               <FileDropzone label="Additional Attachments" multiple files={extraFiles} onChange={setExtraFiles} />
-            </div>
-          </div>
-        )}
-
-        {/* Step 3 (international bookings only) — International Flight
-            Details: passport + visa specifics, inserted the moment
-            "Flight (International)" is chosen in step 2. */}
-        {isInternational && step === 3 && (
-          <div className="row g-3">
-            <div className="col-12">
-              <div className="alert alert-info mb-0">
-                International flights require valid passport &amp; visa details before this request can be submitted.
-              </div>
-            </div>
-
-            <div className="col-md-6">
-              {isGroup ? (
-                <>
-                  <label className="form-label">Passport Numbers</label>
-                  <div className="form-control-plaintext small text-muted">
-                    Entered for every traveler in Traveler Details on the previous step.
-                  </div>
-                </>
-              ) : (
-                <>
-                  <label className="form-label">Passport Number <span className="text-danger">*</span></label>
-                  <input className="form-control" name="passport_remarks" value={form.passport_remarks} onChange={handleChange} placeholder="e.g. Z1234567" required />
-                  {travelerProfile?.passport_number && form.passport_remarks === travelerProfile.passport_number && (
-                    <div className="form-text">From the traveler's My Profile.</div>
-                  )}
-                </>
-              )}
-            </div>
-            <div className="col-md-6">
-              <label className="form-label">Visa Remarks</label>
-              <input className="form-control" name="visa_remarks" value={form.visa_remarks} onChange={handleChange} placeholder="e.g. Visa already valid until ..., or Visa on Arrival" />
-            </div>
-
-            <div className="col-12">
-              <FileDropzone label="Passport Copy (recommended)" multiple={false} files={passportFiles} onChange={setPassportFiles} />
+              <DraftFileList files={draftExtras} requestId={draftId} onRemove={removeDraftFile} />
             </div>
           </div>
         )}
@@ -1468,7 +1595,7 @@ const BookTravel = ({ editId = null }) => {
                   <li><strong>Advance:</strong> {advanceRemarksText(form) || '—'}</li>
                 )}
                 {isInternational && !isGroup && <li><strong>Passport Number:</strong> {form.passport_remarks || '—'}</li>}
-                <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (savedAadhaar && useSavedAadhaar ? 'Saved document' : editId && editAadhaarOnFile ? 'Already attached' : 'Missing')) : 'Not required for this booking type'}</li>
+                <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (draftAadhaar ? `${draftAadhaar.original_name || 'Aadhaar'} (saved with draft)` : null) || (savedAadhaar && useSavedAadhaar ? 'Saved document' : editId && editAadhaarOnFile ? 'Already attached' : 'Missing')) : 'Not required for this booking type'}</li>
                 <li><strong>Profit Center:</strong> {form.profit_center || '—'}</li>
                 {isInternational && form.special_requirement_amount && (
                   <li><strong>Special Requirement Amount:</strong> ₹{Number(form.special_requirement_amount).toLocaleString('en-IN')}</li>

@@ -39,7 +39,7 @@ const BookingManagement = () => {
   const quotationRequired = (r) => {
     const carOnly = r.trip_mode ? r.trip_mode === 'Car' : (r.hr_services || []).every((x) => x === 'Car');
     if (carOnly) return 'Not Required';
-    return isQuotationMandatory(r.trip_mode, r.flight_scope) ? 'Mandatory' : 'Optional';
+    return isQuotationMandatory(r.trip_mode, r.flight_scope) ? 'Recommended' : 'Optional';
   };
   const shownRequests = filterRows(requests, cf.debounced, {
     request_id: (r) => r.request_id,
@@ -82,7 +82,7 @@ const BookingManagement = () => {
                 <th>Status</th>
                 <th></th>
               </tr>
-              <FilterRow columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Mandatory', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' }, { key: 'status' }, null]} {...cf.rowProps} />
+              <FilterRow columns={[null, { key: 'request_id', placeholder: '#' }, { key: 'employee' }, { key: 'route' }, { key: 'mode' }, { key: 'required', options: ['Recommended', 'Optional', 'Not Required'] }, { key: 'quotation' }, { key: 'created_on', placeholder: 'dd/mm/yyyy' }, { key: 'status' }, null]} {...cf.rowProps} />
             </thead>
             <tbody>
               {loading ? (
@@ -111,7 +111,7 @@ const BookingManagement = () => {
                         {carOnly ? (
                           <span className="badge bg-secondary">Not Required</span>
                         ) : mandatory ? (
-                          <span className="badge bg-danger">Mandatory</span>
+                          <span className="badge bg-warning text-dark">Recommended</span>
                         ) : (
                           <span className="badge bg-info text-dark">Optional</span>
                         )}

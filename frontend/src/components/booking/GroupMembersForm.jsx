@@ -119,6 +119,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
                       designation: emp.designation || '',
                       mobile_number: emp.mobile_number || '',
                       booking_name_aadhaar: member.booking_name_aadhaar || emp.name_as_per_aadhaar || emp.employee_name,
+                      frequent_flyer_number: member.frequent_flyer_number || emp.frequent_flyer_number || '',
                       // Age from their Date of Birth (only the age is ever sent here).
                       age_years: emp.age_years === null || emp.age_years === undefined ? member.age_years : String(emp.age_years),
                       age_locked: emp.age_years !== null && emp.age_years !== undefined
@@ -183,8 +184,7 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
  * (requester included), in one table, instead of only the requester's
  * values on each journey. Columns follow the request type:
  *   Train                -> Age, Name as per Aadhaar (mandatory)
- *   Flight (Dom / Intl)  -> Frequent Flyer Number (mandatory for you,
- *                           optional for others — many visitors won't have one)
+ *   Flight (Dom / Intl)  -> Frequent Flyer Number (mandatory for everyone)
  *   Flight-International -> Passport Number (mandatory for everyone)
  *   Car                  -> no per-person fields; just the traveler list
  *
@@ -239,7 +239,7 @@ export const GroupTravelerDetails = ({ requestType, requester, onRequesterChange
               <th style={{ minWidth: '11rem' }}>Traveler</th>
               {isTrain && <th style={{ width: '6rem' }}>Age {req}</th>}
               {isTrain && <th style={{ minWidth: '12rem' }}>Name as per Aadhaar {req}</th>}
-              {isFlight && <th style={{ minWidth: '11rem' }}>Frequent Flyer No.</th>}
+              {isFlight && <th style={{ minWidth: '11rem' }}>Frequent Flyer No. {req}</th>}
               {isInternational && <th style={{ minWidth: '10rem' }}>Passport No. {req}</th>}
             </tr>
           </thead>
@@ -283,9 +283,9 @@ export const GroupTravelerDetails = ({ requestType, requester, onRequesterChange
                       className="form-control form-control-sm"
                       value={row.values.frequent_flyer_number || ''}
                       onChange={(e) => row.onField('frequent_flyer_number', e.target.value)}
-                      placeholder={row.isRequester ? 'Required' : 'Optional'}
+                      placeholder="Required"
                       aria-label={`Frequent flyer number of traveler ${row.number}`}
-                      required={row.isRequester}
+                      required
                     />
                   </td>
                 )}
@@ -324,12 +324,12 @@ export const groupTravelerDetailsError = (requestType, requester, members) => {
       if (!t.age_years && !serverFills) return `Traveler ${t.number}: Age is required for train bookings.`;
       if (!t.booking_name_aadhaar) return `Traveler ${t.number}: Name as per Aadhaar is required for train bookings.`;
     }
+    if ((requestType === 'Flight-Domestic' || requestType === 'Flight-International') && !String(t.frequent_flyer_number || '').trim()) {
+      return `Traveler ${t.number}: Frequent Flyer Number is required for flight bookings.`;
+    }
     if (requestType === 'Flight-International' && !t.passport_number && !serverFills) {
       return `Traveler ${t.number}: Passport number is required for international flights.`;
     }
-  }
-  if ((requestType === 'Flight-Domestic' || requestType === 'Flight-International') && !requester.frequent_flyer_number) {
-    return 'Traveler 1: your Frequent Flyer Number is required for flight bookings.';
   }
   return '';
 };

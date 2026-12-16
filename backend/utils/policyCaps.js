@@ -1,5 +1,5 @@
 const { sql } = require('../config/db');
-const { resolvePolicyGrades } = require('./gradePolicy');
+const { resolvePolicyGrades, pickHighestGrade } = require('./gradePolicy');
 const { getCityClass } = require('./cityClass');
 
 /**
@@ -184,9 +184,10 @@ async function getRequestHotelStays(pool, traveler) {
  * @returns {Promise<{cap: number|null, basis: string, notEligible?: boolean}>}
  */
 /**
- * Group Booking: every employee traveler is checked against THEIR OWN
- * grade's policy, visitors against the lead traveler's. The group cap is
- * the sum; any employee not eligible makes the group "not eligible".
+ * Group Booking — HIGHEST GRADE RULE: the policy of the traveler with the
+ * highest grade (smallest SAP grade number) applies to EVERY traveler in
+ * the group, visitors included. Group cap = that grade's per-person cap
+ * x number of travelers; eligibility is that grade's eligibility.
  */
 async function computeGroupCap(pool, traveler, service) {
   let members = [];
@@ -209,38 +210,34 @@ async function computeGroupCap(pool, traveler, service) {
 
   let requestType = service;
   if (service === 'Flight') requestType = traveler.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic';
-  const stays = service === 'Hotel' ? await getRequestHotelStays(pool, traveler) : [];
 
-  let total = 0;
-  const parts = [];
-  const notEligible = [];
-  for (const person of people) {
-    if (service === 'Hotel') {
-      // eslint-disable-next-line no-await-in-loop
-      const hotel = await computeHotelCap(pool, { ...traveler, grade: person.grade, designation: person.designation }, stays);
-      if (hotel.cap === null) return { cap: null, basis: `${person.name}: ${hotel.basis}` };
-      total += hotel.cap;
-      parts.push(`${person.name} ${rupees(hotel.cap)}`);
-    } else {
-      // eslint-disable-next-line no-await-in-loop
-      const policy = await getTravelPolicyCap(pool, person, requestType);
-      if (!policy) return { cap: null, basis: `${person.name}: no travel policy configured for ${requestType}.` };
-      if (!policy.isEligible) { notEligible.push(`${person.name} (${policy.policyGrade})`); continue; }
-      if (policy.maxAmount === null) return { cap: null, basis: `${person.name}: no max amount set for ${policy.policyGrade} / ${requestType}.` };
-      total += policy.maxAmount;
-      parts.push(`${person.name} ${rupees(policy.maxAmount)}`);
-    }
+  const top = pickHighestGrade(people) || people[0];
+  const count = people.length;
+  const who = `highest grade: ${top.name}, ${top.grade}`;
+
+  if (service === 'Hotel') {
+    const stays = await getRequestHotelStays(pool, traveler);
+    const hotel = await computeHotelCap(pool, { ...traveler, grade: top.grade, designation: top.designation }, stays);
+    if (hotel.cap === null) return { cap: null, basis: `${hotel.basis} (${who})` };
+    return { cap: hotel.cap * count, basis: `Group (${who}): ${hotel.basis} x ${count} travelers` };
   }
-  if (notEligible.length) {
-    return { cap: total, notEligible: true, basis: `Not eligible for ${requestType}: ${notEligible.join(', ')}.${parts.length ? ` Others: ${parts.join(' + ')}` : ''}` };
+
+  const policy = await getTravelPolicyCap(pool, top, requestType);
+  if (!policy) return { cap: null, basis: `No travel policy configured for ${requestType} (${who}).` };
+  if (!policy.isEligible) {
+    return { cap: 0, notEligible: true, basis: `Group (${who}): grade ${policy.policyGrade} is not eligible for ${requestType}.` };
   }
-  return { cap: total, basis: `Group (each traveler's own grade): ${parts.join(' + ')}` };
+  if (policy.maxAmount === null) return { cap: null, basis: `No max amount set for ${policy.policyGrade} / ${requestType} (${who}).` };
+  return {
+    cap: policy.maxAmount * count,
+    basis: `Group (${who}): ${policy.policyGrade} / ${requestType}: ${rupees(policy.maxAmount)} x ${count} travelers`
+  };
 }
 
 async function computeQuoteCap(pool, requestId, service) {
   const traveler = await getRequestTraveler(pool, requestId);
   if (!traveler) return { cap: null, basis: 'Request not found.' };
-  if (traveler.booking_for === 'Group' && traveler.grade) return computeGroupCap(pool, traveler, service);
+  if (traveler.booking_for === 'Group') return computeGroupCap(pool, traveler, service);
   if (traveler.booking_for === 'Visitor' || !traveler.grade) {
     return { cap: null, basis: 'Visitor booking — no employee grade to check against.' };
   }

@@ -9,6 +9,8 @@ const {
   submitTravelRequest,
   saveFormDraft,
   getFormDraft,
+  uploadDraftFiles,
+  deleteDraftFile,
   getDashboardSummary
 } = require('../controllers/requestController');
 const { listTicketsForRequest, getHrStep } = require('../controllers/ticketsController');
@@ -39,6 +41,9 @@ router.post('/', requireRequestRole, uploadRequestAttachments, createTravelReque
 router.get('/summary', getDashboardSummary);
 router.put('/draft-form', requireRequestRole, saveFormDraft);
 router.get('/:id/draft-form', getFormDraft);
+// Files picked on Book Travel, kept with the draft.
+router.post('/:id/draft-files', requireRequestRole, uploadRequestAttachments, uploadDraftFiles);
+router.delete('/:id/draft-files/:attachmentId', requireRequestRole, deleteDraftFile);
 router.get('/:id', getRequestById);
 router.put('/:id', updateTravelRequest);
 router.delete('/:id', deleteTravelRequest);

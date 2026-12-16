@@ -32,7 +32,7 @@ const BADGE_CLASS_BY_STATUS = {
   'Pending HR': 'bg-warning text-dark',
   'HR Approved': 'bg-info text-dark',
   'Vendor Quotation Pending': 'bg-primary',
-  'Ticket Uploaded': 'bg-primary',
+  'Ticket Uploaded': 'bg-success',
   'Expense Pending': 'bg-warning text-dark',
   'Finance Approved': 'bg-info text-dark',
   Settled: 'bg-success',
@@ -45,8 +45,18 @@ const BADGE_CLASS_BY_STATUS = {
 const STATUS_DISPLAY_LABELS = {
   'Pending HR': 'Pending Admin / HR',
   'HR Approved': 'Admin / HR Approved',
+  // Set only when every booking is done AND the whole approval workflow
+  // is over — the traveler can now see the tickets.
+  'Ticket Uploaded': 'Booking Confirmed',
   Closed: 'Trip Completed'
 };
+
+// The approval workflow is over and the request was approved (a policy
+// deviation on it was approved too). Mirrors backend RELEASED_STATUSES.
+const APPROVED_STATUSES = ['HR Approved', 'Vendor Quotation Pending', 'Ticket Uploaded', 'Expense Pending', 'Finance Approved', 'Settled', 'Closed'];
+export function isApprovalComplete(status) {
+  return APPROVED_STATUSES.includes(status);
+}
 
 export function statusLabel(status) {
   return STATUS_DISPLAY_LABELS[status] || status || '';

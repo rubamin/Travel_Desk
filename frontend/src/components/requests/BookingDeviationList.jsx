@@ -18,17 +18,18 @@ const STATUS = {
 const BookingDeviationList = ({ deviations }) => {
   if (!deviations || deviations.length === 0) return null;
   const pending = deviations.filter((d) => d.status === 'Pending' || d.status === 'InWorkflow').length;
+  const allApproved = deviations.every((d) => d.status === 'Approved');
 
   return (
-    <div className="card border-0 shadow-sm mb-4 border-start border-4 border-danger">
+    <div className={`card border-0 shadow-sm mb-4 border-start border-4 ${allApproved ? 'border-success' : 'border-danger'}`}>
       <div className="card-body">
-        <h6 className="fw-semibold mb-1 text-danger">
-          Policy Deviation — {deviations.length} booking{deviations.length === 1 ? '' : 's'} above the policy limit
+        <h6 className={`fw-semibold mb-1 ${allApproved ? 'text-success' : 'text-danger'}`}>
+          Policy Deviation{allApproved ? ' — Approved' : ''} — {deviations.length} booking{deviations.length === 1 ? '' : 's'} above the policy limit
         </h6>
         <p className="text-muted small mb-3">
           {pending > 0
             ? `${pending} still waiting for deviation approval.`
-            : 'All deviations have been decided.'}
+            : allApproved ? 'All deviations have been approved.' : 'All deviations have been decided.'}
         </p>
         <div className="table-responsive">
           <table className="table table-sm align-middle mb-0">

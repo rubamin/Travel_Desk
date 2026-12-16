@@ -47,7 +47,10 @@ const attachmentUpload = multer({
 // req.files.attachments -> [file, ...] (optional, includes pasted screenshots)
 const uploadRequestAttachments = attachmentUpload.fields([
   { name: 'aadhaar', maxCount: 1 },
-  { name: 'attachments', maxCount: 10 }
+  { name: 'attachments', maxCount: 10 },
+  // Passport copy — mandatory for an international flight (one per
+  // traveler on a Group Booking). Saved as an ordinary attachment.
+  { name: 'passport', maxCount: 11 }
 ]);
 
 // Ticket / booking-confirmation / invoice upload — single file, same

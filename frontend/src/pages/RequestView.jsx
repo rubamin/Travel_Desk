@@ -14,6 +14,7 @@ import HrBookingStepPanel from '../components/requests/HrBookingStepPanel';
 import TravelOptionsPanel from '../components/requests/TravelOptionsPanel';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
+import { isApprovalComplete } from '../utils/requestStatus';
 import useNoAccessRedirect from '../hooks/useNoAccessRedirect';
 
 const formatDateTime = (value) => formatAppDateTime(value);
@@ -227,7 +228,12 @@ const RequestView = () => {
         </div>
       )}
 
-      {(request.policy_deviation || deviationStepOpen) && (
+      {request.policy_deviation && !deviationStepOpen && isApprovalComplete(request.status) ? (
+        <div className="alert alert-success">
+          <span className="fw-semibold">Policy Deviation — Approved.</span>
+          {' This trip was outside the traveler’s travel policy and has been approved through the Policy Deviation workflow.'}
+        </div>
+      ) : (request.policy_deviation || deviationStepOpen) && (
         <div className="alert alert-warning">
           <span className="fw-semibold">Policy Deviation</span>
           {' — this trip is outside the traveler\u2019s travel policy. It is approved through the Policy Deviation workflow set for this request type'}

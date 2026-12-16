@@ -37,8 +37,10 @@ async function writeAttachmentFilesToDisk(requestId, fileEntries) {
   await fs.promises.mkdir(requestDir, { recursive: true });
 
   const written = [];
-  for (const { file, fileType, isPasteScreenshot } of fileEntries) {
-    const filename = `${Date.now()}-${sanitizeFilename(file.originalname || 'upload')}`;
+  for (const { file, fileType, isPasteScreenshot, tag } of fileEntries) {
+    // `tag` (optional) marks what the file is in its stored name, e.g.
+    // "passport" -> 1700000000000-passport__copy.pdf (draft files).
+    const filename = `${Date.now()}-${tag ? `${tag}__` : ''}${sanitizeFilename(file.originalname || 'upload')}`;
     const absolutePath = path.join(requestDir, filename);
     // eslint-disable-next-line no-await-in-loop
     await fs.promises.writeFile(absolutePath, file.buffer);

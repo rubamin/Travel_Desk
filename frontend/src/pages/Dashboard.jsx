@@ -153,7 +153,7 @@ const Dashboard = () => {
           <StatCard icon={ICONS.CalendarDays} label="This Month" value={v(summary?.thisMonth)} hint="Raised this month" to={allLink()} tone="info" />
           <StatCard icon={ICONS.Clock} label="Pending Manager" value={v(visible['Pending Manager'] || 0)} hint="Waiting for approvers" to={allLink('Pending Manager')} tone="warning" />
           <StatCard icon={ICONS.Hourglass} label="Pending Admin / HR" value={v(visible['Pending HR'] || 0)} hint="Waiting for booking" to={allLink('Pending HR')} tone="warning" />
-          <StatCard icon={ICONS.Ticket} label="Ticket Uploaded" value={v(visible['Ticket Uploaded'] || 0)} hint="Booked, trip upcoming" to={allLink('Ticket Uploaded')} tone="info" />
+          <StatCard icon={ICONS.Ticket} label="Booking Confirmed" value={v(visible['Ticket Uploaded'] || 0)} hint="Booked, trip upcoming" to={allLink('Ticket Uploaded')} tone="info" />
           <StatCard icon={ICONS.CheckCircle2} label="Completed" value={v(sumOf(visible, STATUS_GROUPS.completed))} hint="Trips completed" to={allLink('Closed')} tone="success" />
           <StatCard icon={ICONS.XCircle} label="Rejected" value={v(visible.Rejected || 0)} to={allLink('Rejected')} tone="danger" />
           <StatCard icon={ICONS.AlertTriangle} label="Policy Deviations" value={v(summary?.deviations)} hint="Open, outside policy" to={allLink()} tone="danger" />

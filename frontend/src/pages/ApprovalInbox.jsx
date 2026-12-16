@@ -7,7 +7,7 @@ import { modeText, routeText } from '../utils/requestRoute';
 import { formatDate, formatTime, formatDateTime } from '../utils/dateFormat';
 import { useColumnFilters, FilterRow, filterRows } from '../components/common/ColumnFilters';
 import TableFooter from '../components/common/TableFooter';
-import { REQUEST_STATUSES, statusLabel } from '../utils/requestStatus';
+import { REQUEST_STATUSES, statusLabel, isApprovalComplete } from '../utils/requestStatus';
 import QuotationDeviationPanel from '../components/requests/QuotationDeviationPanel';
 import TicketDeviationPanel from '../components/requests/TicketDeviationPanel';
 
@@ -163,10 +163,12 @@ const ApprovalInbox = () => {
                     <td><StatusBadge status={request.status} label={request.status_display} /></td>
                     <td>
                       {request.policy_deviation
-                        ? <span className="badge bg-warning text-dark">Deviation</span>
+                        ? (isApprovalComplete(request.status)
+                          ? <span className="badge bg-success">Deviation Approved</span>
+                          : <span className="badge bg-warning text-dark">Deviation</span>)
                         : (!request.booking_deviation_status && <span className="text-muted small">—</span>)}
                       {request.booking_deviation_status && (
-                        <span className="badge bg-danger ms-1">Booking Above Policy ({request.booking_deviation_status})</span>
+                        <span className={`badge ms-1 ${request.booking_deviation_status === 'Approved' ? 'bg-success' : 'bg-danger'}`}>Booking Above Policy ({request.booking_deviation_status})</span>
                       )}
                       {request.is_over_budget && (
                         <span className="badge bg-danger ms-1">High Budget</span>

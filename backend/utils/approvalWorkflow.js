@@ -758,7 +758,7 @@ async function activateNextStep(pool, requestId) {
       `);
     if (booked) {
       await releaseBookedTickets(pool, requestId);
-      await notifyTraveler(pool, ctx, `Your request #${requestId} is fully approved — your tickets / booking details are now available.`);
+      await notifyTraveler(pool, ctx, `Your booking is confirmed — request #${requestId} is fully approved and your tickets / booking details are now available.`);
       await notifyMappedHrAdmins(requestId, `Request #${requestId} is fully approved — the bookings are now visible to the traveler.`);
     } else {
       await notifyTraveler(pool, ctx, `Your request #${requestId} is fully approved — Admin / HR will now book it.`);
