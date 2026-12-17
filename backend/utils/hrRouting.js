@@ -245,10 +245,13 @@ const isCcFor = (service, userId) => Boolean(userId) && (service.ccUserIds || []
  *
  * @param {number} requestId
  * @param {string} message
- * @param {{channels?: string[], email?: {template: string, vars: Object}, resolution?: Object}} [options]
+ * `services` (optional): only the teams of these service types (one
+ * service's own workflow — database/scripts/047).
+ *
+ * @param {{channels?: string[], email?: {template: string, vars: Object}, resolution?: Object, services?: string[]}} [options]
  */
 async function notifyServiceTeams(requestId, message, options = {}) {
-  const { channels = ['InApp', 'Email'], email = null } = options;
+  const { channels = ['InApp', 'Email'], email = null, services: onlyServices = null } = options;
   try {
     // Lazy require: keeps routing free of the notification stack.
     // eslint-disable-next-line global-require
@@ -257,6 +260,7 @@ async function notifyServiceTeams(requestId, message, options = {}) {
     const ccOf = new Map(); // responsible user id -> Set of CC e-mails
     const ccUsers = new Set();
     for (const service of resolution.services) {
+      if (Array.isArray(onlyServices) && onlyServices.length && !onlyServices.includes(service.serviceType)) continue;
       const ids = responsibleIdsOf(service);
       ids.forEach((id) => { if (!ccOf.has(id)) ccOf.set(id, new Set()); });
       if (ids.length === 0) continue;
@@ -291,4 +295,4 @@ module.exports = {
   isResponsibleFor,
   isCcFor,
   notifyServiceTeams
-};
+};

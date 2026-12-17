@@ -23,7 +23,9 @@ const ApprovalDecisionPanel = ({
   // `escalation`: the request was escalated / sent to this Business Head —
   // only "Approve Escalation" or "Reject" (Reject stops the request).
   // `allowEscalate`: show "Escalate to Business Head" (never for a Business Head).
-  escalation = false, allowEscalate = true
+  escalation = false, allowEscalate = true,
+  // One workflow per service (backend database/scripts/047): which service's step this decides.
+  service = null
 }) => {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,7 +57,7 @@ const ApprovalDecisionPanel = ({
     setNotice('');
     try {
       const endpoint = stage === 'Manager' ? 'manager-decision' : stage === 'HR' ? 'hr-decision' : 'bh-decision';
-      const res = await api.post(`/requests/${requestId}/${endpoint}`, { action, comment });
+      const res = await api.post(`/requests/${requestId}/${endpoint}`, { action, comment, service: service || undefined });
       setComment('');
       if (res?.data?.message) setNotice(res.data.message);
       onDecided?.();

@@ -47,7 +47,8 @@ const PendingApprovalPopup = () => {
       const ticketDevRows = ticketDevRes.data.rows || [];
       // Only requests whose CURRENT step is this user's (Main Admin's
       // "pending" list holds everything open — not all of it is theirs).
-      const myRequests = (reqRes.data.rows || []).filter((r) => r.status === 'Pending Manager' && r.approver_user_id === user.userId);
+      const myRequests = (reqRes.data.rows || []).filter((r) => r.my_waiting_services
+        || (r.status === 'Pending Manager' && r.approver_user_id === user.userId));
       setDeviations(devRows);
       setTicketDeviations(ticketDevRows);
       setRequests(myRequests);

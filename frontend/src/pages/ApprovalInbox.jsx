@@ -71,6 +71,8 @@ const ApprovalInbox = () => {
   // purely for a friendlier label — the real decision UI lives on the
   // request detail page (see comment above).
   const actionLabelFor = (request) => {
+    // One workflow per service (backend 047): e.g. "Review: Car, Train".
+    if (request.my_waiting_services) return `Review: ${request.my_waiting_services}`;
     if (request.status === 'Pending Manager' && request.approver_user_id === user?.userId) {
       if (request.current_approval_level === 'BusinessHead') return 'Business Head Review';
       return request.current_approval_level === 'SpecificUser' ? 'Specific Approver Review' : 'Manager Review';

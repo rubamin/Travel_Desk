@@ -16,7 +16,9 @@ const {
 const { listTicketsForRequest, getHrStep } = require('../controllers/ticketsController');
 const { listRequestFiles, getRequestFile } = require('../controllers/fileController');
 const { markRequestCompleted, createExpenseClaim, getClaimForRequest } = require('../controllers/expenseClaimController');
-const { managerDecision, hrDecision, bhDecision } = require('../controllers/approvalController');
+const {
+  managerDecision, hrDecision, bhDecision, resubmitService
+} = require('../controllers/approvalController');
 const { getVisaDocumentStatus, uploadVisaDocuments } = require('../controllers/visaController');
 const {
   getOptions, policyCheck, shareOptions, selectOption, completeOptions, optionsDecision
@@ -50,6 +52,9 @@ router.delete('/:id', deleteTravelRequest);
 router.post('/:id/submit', requireRequestRole, submitTravelRequest);
 router.post('/:id/manager-decision', managerDecision);
 router.post('/:id/hr-decision', hrDecision);
+// One workflow per service (database/scripts/047): the requester replies to a
+// service that was sent back, and that service's workflow starts again.
+router.post('/:id/services/:service/resubmit', resubmitService);
 // Admin / HR: Business Head approves first, then back to Admin / HR to book.
 // "Send to Business Head for approval" by Admin / HR was removed (Dec 2026).
 router.post('/:id/hr-refer-bh', (req, res) => res.status(410).json({ message: 'Sending to the Business Head from Admin / HR is no longer available.' }));

@@ -21,19 +21,21 @@ import { rupees } from '../../utils/currency';
  *   onDecided, budgetCheck, budgetAmount (passed to ApprovalDecisionPanel)
  */
 const HrBookingStepPanel = ({
-  requestId, refreshKey, showDecision = true, showUploadLink = true, onDecided, budgetCheck, budgetAmount
+  requestId, refreshKey, showDecision = true, showUploadLink = true, onDecided, budgetCheck, budgetAmount,
+  // One workflow per service (backend database/scripts/047): this service's Admin / HR - Booking step.
+  service = null, serviceLabel = null
 }) => {
   const [step, setStep] = useState(null);
   const [error, setError] = useState('');
   const load = useCallback(async () => {
     try {
-      const res = await api.get(`/requests/${requestId}/hr-step`);
+      const res = await api.get(`/requests/${requestId}/hr-step`, { params: { service: service || undefined } });
       setStep(res.data);
       setError('');
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to load the Admin / HR booking status.');
     }
-  }, [requestId]);
+  }, [requestId, service]);
 
   useEffect(() => { load(); }, [load, refreshKey]);
 
@@ -61,11 +63,11 @@ const HrBookingStepPanel = ({
         <div className="card-body">
           <div className="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
             <div>
-              <h6 className="fw-semibold mb-1">Admin / HR step — book, then approve</h6>
+              <h6 className="fw-semibold mb-1">{serviceLabel ? `${serviceLabel} — ` : ''}Admin / HR step — book, then approve</h6>
               <p className="text-muted small mb-0">
-                Each Admin / HR books their service and then approves. The request moves to the next approver only when
-                every service below is approved. If a booked amount is above policy, it goes through the Policy Deviation workflow.
-                The traveler sees the tickets only after the whole workflow is approved.
+                Admin / HR books {serviceLabel || 'their service'} and then approves; {serviceLabel || 'it'} then moves on in its own workflow.
+                If the booked amount is above policy, it goes through the Policy Deviation workflow.
+                The traveler sees the tickets once every service of the request is approved.
               </p>
             </div>
             {showUploadLink && mine.length > 0 && myPending.length > 0 && (
@@ -148,7 +150,7 @@ const HrBookingStepPanel = ({
                   {s.serviceType}: booked {rupees(s.total)} is above the policy limit of {rupees(s.cap)}{s.basis ? ` (${s.basis})` : ''}.
                 </div>
               ))}
-              After every Admin / HR approves, this request will go through the <strong>Policy Deviation workflow</strong> instead of the normal one.
+              After approval, {serviceLabel || 'this service'} goes through the <strong>Policy Deviation workflow</strong> instead of the normal one.
               {needsReasonInComment && <div className="mt-1 fw-semibold">Write the reason for the deviation in the comment before approving.</div>}
             </div>
           )}
@@ -159,7 +161,8 @@ const HrBookingStepPanel = ({
         <ApprovalDecisionPanel
           requestId={requestId}
           stage="HR"
-          title="Admin / HR Decision"
+          title={serviceLabel ? `${serviceLabel} — Admin / HR Decision` : 'Admin / HR Decision'}
+          service={service}
           onDecided={() => { load(); onDecided?.(); }}
           budgetCheck={budgetCheck}
           budgetAmount={budgetAmount}

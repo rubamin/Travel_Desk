@@ -1561,7 +1561,7 @@ const BookTravel = ({ editId = null }) => {
         {/* Final step — Review & Submit */}
         {step === totalSteps && (
           <div>
-                        <ApprovalRoutePanel profile={activeProfile} requestType={form.request_type} isGroup={isGroup} memberEmployeeIds={groupMemberEmployeeIds} businessHeadId={form.selected_business_head_id} hotelRequired={showHotelOption && form.hotel_required} />
+                        <ApprovalRoutePanel profile={activeProfile} requestType={form.request_type} isGroup={isGroup} memberEmployeeIds={groupMemberEmployeeIds} businessHeadId={form.selected_business_head_id} hotelRequired={showHotelOption && form.hotel_required} carRequired={needsCarAddOnOption && form.car_required} />
 
             <div className="mt-4">
               <h6 className="fw-semibold">Summary</h6>

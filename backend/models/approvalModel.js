@@ -6,16 +6,18 @@ const PENDING_ACTION = 'Pending';
  * The oldest still-'Pending' row for a given request + level -- this
  * is "the next stage's Pending row" a decision advances.
  */
-async function getPendingStage(pool, requestId, approvalLevel) {
-  const result = await pool.request()
+async function getPendingStage(pool, requestId, approvalLevel, service = null) {
+  const request = pool.request()
     .input('requestId', sql.Int, requestId)
     .input('approvalLevel', sql.VarChar, approvalLevel)
-    .input('pendingAction', sql.VarChar, PENDING_ACTION)
-    .query(`
+    .input('pendingAction', sql.VarChar, PENDING_ACTION);
+  if (service) request.input('svc', sql.VarChar, service);
+  const result = await request.query(`
       SELECT TOP 1 log_id
       FROM tbl_approval_log
       WHERE request_id = @requestId AND approval_level = @approvalLevel AND action = @pendingAction
         AND claim_id IS NULL   -- expense-claim steps live in the same table
+        ${service ? 'AND service_type = @svc' : ''}   -- one workflow per service (047)
       ORDER BY log_id ASC
     `);
   return result.recordset[0] || null;
@@ -31,8 +33,10 @@ async function getPendingStage(pool, requestId, approvalLevel) {
  * request that has no BusinessHead stage) falls back to a plain
  * INSERT, matching the original pre-chain behaviour.
  */
-async function resolveStageOrInsert(pool, { requestId, approvalLevel, approverUserId, action, comment }) {
-  const pending = await getPendingStage(pool, requestId, approvalLevel);
+async function resolveStageOrInsert(pool, {
+  requestId, approvalLevel, approverUserId, action, comment, service = null
+}) {
+  const pending = await getPendingStage(pool, requestId, approvalLevel, service);
 
   if (pending) {
     await pool.request()
@@ -54,9 +58,10 @@ async function resolveStageOrInsert(pool, { requestId, approvalLevel, approverUs
     .input('approverUserId', sql.Int, approverUserId)
     .input('action', sql.VarChar, action)
     .input('comment', sql.NVarChar, comment || null)
+    .input('svc', sql.VarChar, service)
     .query(`
-      INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment)
-      VALUES (@requestId, @approvalLevel, @approverUserId, @action, @comment)
+      INSERT INTO tbl_approval_log (request_id, approval_level, approver_user_id, action, comment, service_type)
+      VALUES (@requestId, @approvalLevel, @approverUserId, @action, @comment, @svc)
     `);
 }
 

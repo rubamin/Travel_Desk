@@ -12,6 +12,7 @@ import RequestFilesPanel from '../components/requests/RequestFilesPanel';
 import BookingDeviationList from '../components/requests/BookingDeviationList';
 import HrBookingStepPanel from '../components/requests/HrBookingStepPanel';
 import TravelOptionsPanel from '../components/requests/TravelOptionsPanel';
+import ServiceWorkflowCard from '../components/requests/ServiceWorkflowCard';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
 import { isApprovalComplete } from '../utils/requestStatus';
@@ -41,6 +42,7 @@ const RequestView = () => {
   const [actionMessage, setActionMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [optionsInfo, setOptionsInfo] = useState(null);
+  const [loadCount, setLoadCount] = useState(0);
 
   const load = useCallback(async () => {
     setError('');
@@ -50,6 +52,7 @@ const RequestView = () => {
         api.get(`/requests/${id}/tickets`)
       ]);
       setData(detailResponse.data);
+      setLoadCount((n) => n + 1);
       setTickets(ticketsResponse.data.rows);
       setDeviations(ticketsResponse.data.deviations || []);
       setTicketsHidden(Boolean(ticketsResponse.data.ticketsHidden));
@@ -121,6 +124,9 @@ const RequestView = () => {
   }
 
   const { request, approvalLog, budgetCheck, canEdit, canDelete, canSubmit, canContinueDraft } = data;
+  // One workflow per service (backend database/scripts/047): Train, Hotel, Car ... each run their own.
+  const tracks = data.tracks || [];
+  const hasTracks = tracks.length > 0;
   const members = data.members || [];
   const legs = data.legs || [];
   const hotels = data.hotels || [];
@@ -144,10 +150,10 @@ const RequestView = () => {
 
   // Vendor quotations are switched off per request type (off for Car / Train).
   const quotationsEnabled = optionsInfo ? optionsInfo.quotationsEnabled !== false : !['Car', 'Train'].includes(request.trip_mode);
-  const showManagerPanel = request.status === 'Pending Manager' && (role === 'MainAdmin' || request.approver_user_id === user?.userId);
+  const showManagerPanel = !hasTracks && request.status === 'Pending Manager' && (role === 'MainAdmin' || request.approver_user_id === user?.userId);
   // Admin / HR step: everyone sees where the booking stands; Admin / HR
   // books their part and then approves (HrBookingStepPanel).
-  const hrStepOpen = request.status === 'Pending HR' && (!request.current_approval_level || request.current_approval_level === 'HRAdmin');
+  const hrStepOpen = !hasTracks && request.status === 'Pending HR' && (!request.current_approval_level || request.current_approval_level === 'HRAdmin');
   const showHrPanel = hrStepOpen && (role === 'HRAdmin' || role === 'MainAdmin');
   // Policy deviation: no separate Business Head panel any more — it is
   // decided inside the dynamic workflow (the Manager panel above shows
@@ -159,7 +165,7 @@ const RequestView = () => {
     source: 'approval',
     entry_id: a.log_id,
     occurred_at: a.acted_at,
-    label: a.workflow_stage === 'Deviation' ? `${WORKFLOW_ROLE_LABELS[a.approval_level] || a.approval_level} (Policy Deviation)` : a.approval_level,
+    label: `${a.service_type && tracks.length > 1 ? `[${a.service_type}] ` : ''}${a.workflow_stage === 'Deviation' ? `${WORKFLOW_ROLE_LABELS[a.approval_level] || a.approval_level} (Policy Deviation)` : a.approval_level}`,
     action: a.action,
     detail: a.comment,
     is_claim: Boolean(a.claim_id),
@@ -265,12 +271,37 @@ const RequestView = () => {
           budgetCheck={budgetCheck}
           budgetAmount={request.budget_amount}
           escalation={escalation}
-          allowEscalate={!['BusinessHead', 'CMD'].includes(role) && !['BusinessHead', 'CMD'].includes(request.current_approval_level)}
+          allowEscalate={!approvalLog.some((a) => !a.claim_id && a.workflow_stage === 'Escalation')
+            && !['BusinessHead', 'CMD'].includes(role) && !['BusinessHead', 'CMD'].includes(request.current_approval_level)}
         />
       </>
     );
   })()}
-      <TravelOptionsPanel requestId={id} info={optionsInfo} onChanged={load} />
+      {hasTracks ? (
+        <>
+          {tracks.length > 1 && (
+            <div className="alert alert-light border small">
+              Each service of this request follows <strong>its own approval workflow</strong>, side by side.
+              The tickets are shown to the traveler once every service is approved.
+            </div>
+          )}
+          {tracks.map((t) => (
+            <ServiceWorkflowCard
+              key={t.service}
+              requestId={id}
+              track={t}
+              approvalLog={approvalLog}
+              role={role}
+              refreshKey={loadCount}
+              onChanged={load}
+              budgetCheck={budgetCheck}
+              budgetAmount={request.budget_amount}
+            />
+          ))}
+        </>
+      ) : (
+        <TravelOptionsPanel requestId={id} info={optionsInfo} onChanged={load} />
+      )}
   {hrStepOpen && (
         <HrBookingStepPanel
           requestId={id}
@@ -288,7 +319,7 @@ const RequestView = () => {
           <div className="row">
             <DetailRow label="Booking For" value={isGroup ? `Group Booking (${members.length + 1} travelers)` : request.booking_for} />
             {/* The open STEP's role (Manager / Business Head …), not the person's role: a Business Head who is someone's Reporting Manager approves as "Reporting Manager". */}
-            {(isGroup || request.status === 'Pending Manager') && (
+            {!hasTracks && (isGroup || request.status === 'Pending Manager') && (
               <DetailRow
                 label="Pending With"
                 value={request.approver_name
@@ -301,8 +332,6 @@ const RequestView = () => {
             {request.visitor_name && <DetailRow label="Visitor" value={`${request.visitor_name} (${request.visitor_mobile || '—'})`} />}
             <DetailRow label="Trip Type" value={request.trip_type} />
             <DetailRow label="Profit Center" value={request.profit_center} />
-            <DetailRow label="Trip Start Date (calculated)" value={formatDate(request.trip_start_date)} />
-            <DetailRow label="Trip End Date (calculated)" value={formatDate(request.trip_end_date)} />
             {seesJourneys && (
               <>
                 <DetailRow label="Departure Date" value={formatDate(request.departure_datetime)} />

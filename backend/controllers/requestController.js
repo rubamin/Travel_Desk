@@ -16,8 +16,9 @@ const { startApprovalWorkflow, roleLabel, resolveGroupApprovers } = require('../
 const { financeMatchSql } = require('../utils/financeAccess');
 const {
   getHandledServices, handles, journeyServiceOf, HR_ADMIN_MATCH_EXISTS, HR_SCOPE_COLUMNS, maskRowsForHr,
-  HR_CC_MATCH_EXISTS, getViewableServices,
+  HR_CC_MATCH_EXISTS, getViewableServices, HR_TRACK_PENDING_EXISTS,
 } = require('../utils/hrAccess');
+const { loadTracks, serviceLabel, coveredServicesSync, mainServiceOf } = require('../utils/serviceTracks');
 const { describeHistoryEntry } = require('../utils/historyFormat');
 
 // A CTE that derives the ServiceType a request implies (Car/Train/
@@ -45,8 +46,31 @@ const TRAVEL_REQUEST_CTE = `
 // Manager step, and "Pending Business Head" at the Business Head step
 // (including when Admin / HR sent the request to the Business Head).
 const CMD_DESIGNATION_SQL = (alias) => `(${alias}.designation LIKE 'Chairman%' OR UPPER(LTRIM(RTRIM(${alias}.designation))) = 'CMD')`;
+// One workflow per service (database/scripts/047): the label of one service's track.
+const TRACK_LABEL_SQL = `
+  CASE st.track_status
+    WHEN 'Pending Manager' THEN CASE
+      WHEN st.current_approval_level = 'CMD' OR EXISTS (
+        SELECT 1 FROM tbl_employees cmd WHERE cmd.id = st.approver_user_id AND ${CMD_DESIGNATION_SQL('cmd')}) THEN 'Pending CMD'
+      WHEN st.current_approval_level = 'BusinessHead' THEN 'Pending Business Head'
+      WHEN st.current_approval_level = 'SpecificUser' THEN 'Pending Specific Approver'
+      WHEN st.current_approval_level = 'MainAdmin' THEN 'Pending Main Admin'
+      ELSE 'Pending Manager' END
+    WHEN 'Pending HR' THEN CASE
+      WHEN st.current_approval_level = 'HROptions' AND st.options_status = 'Shared' THEN 'Options Shared - Awaiting Selection'
+      WHEN st.current_approval_level = 'HROptions' THEN 'Pending HR - Travel Options'
+      ELSE 'Pending Admin / HR' END
+    ELSE st.track_status END`;
+const TRACK_SERVICE_LABEL_SQL = `
+  CASE st.service_type WHEN 'Flight-Domestic' THEN 'Domestic Flight'
+                       WHEN 'Flight-International' THEN 'International Flight' ELSE st.service_type END`;
 const STATUS_DISPLAY_SQL = `
-    CASE WHEN tr.status = 'Pending Manager' AND EXISTS (
+    CASE WHEN tr.status IN ('Pending Manager', 'Pending HR', 'Needs More Info')
+      AND (SELECT COUNT(*) FROM tbl_request_service_tracks sc WHERE sc.request_id = tr.request_id) > 1
+      THEN STUFF((SELECT ' | ' + ${TRACK_SERVICE_LABEL_SQL} + ': ' + ${TRACK_LABEL_SQL}
+                  FROM tbl_request_service_tracks st WHERE st.request_id = tr.request_id
+                  ORDER BY st.track_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 3, '')
+    WHEN tr.status = 'Pending Manager' AND EXISTS (
       SELECT 1 FROM tbl_employees cmd WHERE cmd.id = tr.approver_user_id AND ${CMD_DESIGNATION_SQL('cmd')}
     ) THEN 'Pending CMD'
     WHEN tr.status = 'Pending Manager' AND tr.current_approval_level = 'CMD' THEN 'Pending CMD'
@@ -72,6 +96,10 @@ const BASE_SELECT = `
     tr.special_requirement_amount, tr.trip_start_date, tr.trip_end_date, tr.car_required, tr.created_at,
     tr.approver_user_id, tr.current_approval_level,
     ${STATUS_DISPLAY_SQL},
+    -- One workflow per service (047): the services whose open step waits on me.
+    STUFF((SELECT ', ' + w.service_type FROM tbl_request_service_tracks w
+           WHERE w.request_id = tr.request_id AND w.track_status = 'Pending Manager' AND w.approver_user_id = @userId
+           ORDER BY w.track_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS my_waiting_services,
     -- A booking above the policy limit: a ticket Admin / HR entered without
     -- a quotation (database/scripts/027), or a quotation finalized above it.
     -- NULL = none; else Pending (any still open) / Rejected / Approved.
@@ -184,9 +212,12 @@ async function getStoredGroupPolicyGrade(pool, requestId, requesterCode) {
 // Manager rejected outright.
 const HR_VISIBLE_STATUS = `(tr.status NOT IN ('Draft', 'Pending Manager', 'Needs More Info')
   OR EXISTS (SELECT 1 FROM tbl_approval_log hrref WHERE hrref.request_id = tr.request_id
-             AND hrref.claim_id IS NULL AND hrref.workflow_stage = 'HRReferral'))`;
+             AND hrref.claim_id IS NULL AND hrref.workflow_stage = 'HRReferral')
+  -- One workflow per service (047): one service already at / past Admin / HR.
+  OR EXISTS (SELECT 1 FROM tbl_request_service_tracks vt WHERE vt.request_id = tr.request_id
+             AND vt.track_status IN ('Pending HR', 'Approved')))`;
 const MANAGER_REJECTED_EXISTS = `
-  EXISTS (
+  tr.status = 'Rejected' AND EXISTS (
     SELECT 1 FROM tbl_approval_log al
     WHERE al.request_id = tr.request_id AND al.approval_level = 'Manager' AND al.action = 'Rejected'
       AND al.claim_id IS NULL
@@ -211,15 +242,25 @@ const ASSIGNED_APPROVER_MATCH = `
     OR (tr.approver_user_id IS NULL AND tr.booking_for <> 'Group' AND req.reporting_manager_id = @userId))
 `;
 // Requests I approve as someone's Reporting Manager (any role).
-const MANAGER_PENDING = `(tr.status = 'Pending Manager' AND ${ASSIGNED_APPROVER_MATCH})`;
+// One workflow per service (047): any service's open step waiting on me.
+const TRACK_WAITING_ON_ME = `EXISTS (SELECT 1 FROM tbl_request_service_tracks mt WHERE mt.request_id = tr.request_id
+  AND mt.track_status = 'Pending Manager' AND mt.approver_user_id = @userId)`;
+const MANAGER_PENDING = `(${TRACK_WAITING_ON_ME}
+  OR (tr.status = 'Pending Manager' AND ${ASSIGNED_APPROVER_MATCH}
+      AND NOT EXISTS (SELECT 1 FROM tbl_request_service_tracks nt WHERE nt.request_id = tr.request_id)))`;
+// A service (or the whole request) sent back to me for more information.
+const SENT_BACK_TO_ME = `(tr.requester_code = @me AND (tr.status = 'Needs More Info'
+  OR EXISTS (SELECT 1 FROM tbl_request_service_tracks bt WHERE bt.request_id = tr.request_id AND bt.track_status = 'Needs More Info')))`;
 // Travel options shared by Admin / HR: waiting on the traveler / requester to pick one.
-const OPTIONS_WAITING_ME = "(tr.options_status = 'Shared' AND (tr.requester_code = @me OR tr.target_employee_code = @me))";
+const OPTIONS_WAITING_ME = `((tr.options_status = 'Shared' OR EXISTS (SELECT 1 FROM tbl_request_service_tracks ot
+  WHERE ot.request_id = tr.request_id AND ot.track_status = 'Pending HR' AND ot.current_approval_level = 'HROptions' AND ot.options_status = 'Shared'))
+  AND (tr.requester_code = @me OR tr.target_employee_code = @me))`;
 
 // CMD sees ONLY what is waiting on them right now: the request's open
 // approval step is theirs, or a quotation / ticket policy deviation is
 // currently with them. Once they act, it drops out of their view.
 const CMD_AWAITING_ME = `(
-  (tr.status = 'Pending Manager' AND tr.approver_user_id = @userId)
+  ${TRACK_WAITING_ON_ME}
   OR EXISTS (SELECT 1 FROM tbl_quotations cq WHERE cq.request_id = tr.request_id
              AND cq.quote_status = 'Pending BH Approval' AND cq.deviation_approver_user_id = @userId)
   OR EXISTS (SELECT 1 FROM tbl_tickets ct WHERE ct.request_id = tr.request_id
@@ -235,13 +276,6 @@ const WORKFLOW_PARTICIPANT_EXISTS = `
   )
 `;
 
-// The logged-in HR has not yet booked + approved their part (database/scripts/028).
-const HR_PART_NOT_APPROVED = `
-  NOT EXISTS (
-    SELECT 1 FROM tbl_hr_service_approvals hsa
-    WHERE hsa.request_id = tr.request_id AND hsa.approved_by = @userId
-  )
-`;
 
 /**
  * Builds the WHERE clause (as a raw SQL fragment — role/scope are from
@@ -276,16 +310,17 @@ function buildWhereClause({ role, scope }) {
       case 'HRAdmin':
         // Pending HR: not once this HR has booked + approved their part
         // (the step stays open until every service's HR has).
-        return `((tr.status = 'Pending HR' AND ${HR_ADMIN_MATCH_EXISTS} AND ${HR_PART_NOT_APPROVED}) OR ${MANAGER_PENDING} OR ${OPTIONS_WAITING_ME})`;
+        // One workflow per service (047): a service at its Admin / HR step that I book.
+        return `(${HR_TRACK_PENDING_EXISTS} OR ${MANAGER_PENDING} OR ${OPTIONS_WAITING_ME} OR ${SENT_BACK_TO_ME})`;
       case 'CMD':
-        return `(${CMD_AWAITING_ME} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
+        return `(${CMD_AWAITING_ME} OR ${SENT_BACK_TO_ME} OR ${OPTIONS_WAITING_ME})`;
       case 'BusinessHead':
         // Only what is waiting on THEM (their workflow step), like everyone else.
-        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
+        return `(${MANAGER_PENDING} OR ${SENT_BACK_TO_ME} OR ${OPTIONS_WAITING_ME})`;
       case 'MainAdmin':
         return "tr.status NOT IN ('Rejected', 'Closed', 'Settled', 'Draft')";
       default: // Employee / Finance: requests waiting on THEM — as approver, or their own sent back
-        return `(${MANAGER_PENDING} OR (tr.status = 'Needs More Info' AND tr.requester_code = @me) OR ${OPTIONS_WAITING_ME})`;
+        return `(${MANAGER_PENDING} OR ${SENT_BACK_TO_ME} OR ${OPTIONS_WAITING_ME})`;
     }
   }
 
@@ -567,6 +602,55 @@ async function canUserViewRequest(pool, user, travelRequest) {
   return false;
 }
 
+/**
+ * The request's service workflows for the request page (database/scripts/047):
+ * one entry per service, with what this user may do on it. An HR who only
+ * books part of the request sees only their services.
+ */
+async function describeTracks(pool, travelRequest, approvalLog, user, hrScope) {
+  const tracks = await loadTracks(pool, travelRequest.request_id);
+  if (!tracks.length) return [];
+  const ids = [...new Set(tracks.map((t) => t.approver_user_id).filter(Boolean))];
+  const names = new Map();
+  if (ids.length) {
+    (await pool.request().query(`SELECT id, employee_name FROM tbl_employees WHERE id IN (${ids.map(Number).join(',')})`))
+      .recordset.forEach((r) => names.set(r.id, r.employee_name));
+  }
+  const openStage = new Map();
+  [...approvalLog].filter((a) => !a.claim_id && a.action === 'Pending')
+    .sort((a, b) => a.log_id - b.log_id)
+    .forEach((a) => { if (a.service_type && !openStage.has(a.service_type)) openStage.set(a.service_type, a.workflow_stage); });
+  const isMainAdmin = user.role === ROLES.MAIN_ADMIN;
+  const isRequester = travelRequest.requester_code === user.employeeId;
+  const viewable = hrScope && Array.isArray(hrScope.services) ? hrScope.services : null;
+  return tracks
+    .map((t) => {
+      const covers = coveredServicesSync(travelRequest, t.service_type, tracks);
+      return {
+        service: t.service_type,
+        label: serviceLabel(t.service_type),
+        covers,
+        isMain: t.service_type === mainServiceOf(travelRequest),
+        status: t.track_status,
+        level: t.current_approval_level,
+        levelLabel: t.current_approval_level ? roleLabel(t.current_approval_level) : null,
+        approverUserId: t.approver_user_id,
+        approverName: t.approver_user_id ? names.get(t.approver_user_id) || null : null,
+        optionsStatus: t.options_status,
+        optionsAmount: t.options_amount === null ? null : Number(t.options_amount),
+        optionsDeviation: Boolean(t.options_deviation || t.options_not_eligible),
+        sentBackComment: t.sent_back_comment,
+        since: t.current_step_since,
+        openStepStage: openStage.get(t.service_type) || null,
+        canDecide: t.track_status === 'Pending Manager' && (isMainAdmin || t.approver_user_id === user.userId),
+        canResubmit: t.track_status === 'Needs More Info' && isRequester,
+        // Escalation to the Business Head is offered only once per service.
+        escalatedOnce: approvalLog.some((a) => !a.claim_id && a.service_type === t.service_type && a.workflow_stage === 'Escalation')
+      };
+    })
+    .filter((t) => !viewable || t.covers.some((svc) => viewable.includes(svc)));
+}
+
 const getRequestById = async (req, res) => {
   const { id } = req.params;
 
@@ -604,7 +688,7 @@ const getRequestById = async (req, res) => {
     const approvalLogRequest = pool.request();
     approvalLogRequest.input('id', sql.Int, id);
     const approvalLogResult = await approvalLogRequest.query(`
-      SELECT al.log_id, al.approval_level, al.action, al.comment, al.acted_at, al.claim_id, al.workflow_stage,
+      SELECT al.log_id, al.approval_level, al.action, al.comment, al.acted_at, al.claim_id, al.workflow_stage, al.service_type,
              e.employee_name AS approver_name, e.employee_code AS approver_code
       FROM tbl_approval_log al
       LEFT JOIN tbl_employees e ON e.id = al.approver_user_id
@@ -693,8 +777,12 @@ const getRequestById = async (req, res) => {
     const aadhaarOnFile = (await pool.request().input('id', sql.Int, id)
       .query("SELECT COUNT(*) AS c FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'")).recordset[0]?.c > 0;
 
+    // One workflow per service (database/scripts/047): where each stands.
+    const tracks = await describeTracks(pool, travelRequest, approvalLogResult.recordset, req.user, hrScope);
+
     return res.status(200).json({
       request: travelRequest,
+      tracks,
       isFormDraft,
       aadhaarOnFile,
       members,
@@ -2241,6 +2329,8 @@ const deleteTravelRequest = async (req, res) => {
       await new sql.Request(tx).input('id', sql.Int, id).query(`
         DELETE FROM tbl_hr_service_approvals WHERE request_id = @id;
         DELETE FROM tbl_approval_log WHERE request_id = @id;
+        IF OBJECT_ID('tbl_request_service_tracks', 'U') IS NOT NULL
+          DELETE FROM tbl_request_service_tracks WHERE request_id = @id;
         DELETE FROM tbl_attachments WHERE request_id = @id;
         DELETE FROM tbl_visa_document_requests WHERE request_id = @id;
         DELETE FROM tbl_notifications WHERE request_id = @id;

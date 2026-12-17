@@ -207,6 +207,29 @@ const schemaAwareSql = (build) => {
 // HR (Responsible Person) of any service of the request — action rights.
 const HR_ADMIN_MATCH_EXISTS = schemaAwareSql((ready) => anyServiceSql(responsibleSql(ready)));
 
+/**
+ * One workflow per service (database/scripts/047): a service of request
+ * `tr` is at its Admin / HR step (Travel Options or Booking) and the
+ * logged-in user is a Responsible Person for it — or, on a request from
+ * before 047, for a hotel / car covered by the main service's workflow.
+ * Not once they booked + approved their part of that step.
+ */
+const HR_TRACK_PENDING_EXISTS = schemaAwareSql((ready) => {
+  const who = responsibleSql(ready);
+  const coveredBy = (svc) => `(tr.${svc === 'Hotel' ? 'hotel_required' : 'car_required'} = 1
+      AND NOT EXISTS (SELECT 1 FROM tbl_request_service_tracks own WHERE own.request_id = tr.request_id AND own.service_type = '${svc}')
+      AND ${hrMappedSql(`'${svc}'`, who)})`;
+  return `
+  EXISTS (
+    SELECT 1 FROM tbl_request_service_tracks st
+    WHERE st.request_id = tr.request_id AND st.track_status = 'Pending HR'
+      AND (${hrMappedSql('st.service_type', who)}
+           OR (st.service_type = tr.derived_service_type AND (${coveredBy('Hotel')} OR ${coveredBy('Car')})))
+      AND NOT (ISNULL(st.current_approval_level, 'HRAdmin') = 'HRAdmin' AND EXISTS (
+        SELECT 1 FROM tbl_hr_service_approvals hsa WHERE hsa.request_id = st.request_id AND hsa.approved_by = @userId))
+  )`;
+});
+
 // CC user of a mapping of the request — VIEW only (any role).
 const HR_CC_MATCH_EXISTS = schemaAwareSql((ready) => (ready ? anyServiceSql(CC_OF_MAPPING_SQL) : '(1 = 0)'));
 
@@ -301,6 +324,7 @@ module.exports = {
   itemServiceOf,
   quoteServiceToServiceType,
   HR_ADMIN_MATCH_EXISTS,
+  HR_TRACK_PENDING_EXISTS,
   HR_SCOPE_COLUMNS,
   maskRowsForHr
 };

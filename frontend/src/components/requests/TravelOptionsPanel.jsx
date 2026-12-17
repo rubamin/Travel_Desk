@@ -16,7 +16,23 @@ import { RichPasteEditor, RichHtmlView, sanitizeHtml } from '../common/RichPaste
  */
 const inr = (n) => (n === null || n === undefined || n === '' ? '—' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
 
-const TravelOptionsPanel = ({ requestId, info, onChanged }) => {
+/**
+ * One workflow per service (backend database/scripts/047): `service` is the
+ * service (Train / Flight / Car / Hotel) whose Travel Options step this is.
+ * Without `info` the panel loads it itself.
+ */
+const TravelOptionsPanel = ({ requestId, info: infoProp, onChanged, service = null }) => {
+  const [loaded, setLoaded] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    if (infoProp !== undefined) return undefined;
+    let cancelled = false;
+    api.get(`/requests/${requestId}/options`, { params: { service: service || undefined } })
+      .then((r) => { if (!cancelled) setLoaded(r.data); })
+      .catch(() => { if (!cancelled) setLoaded(null); });
+    return () => { cancelled = true; };
+  }, [requestId, service, infoProp, reloadKey]);
+  const info = infoProp !== undefined ? infoProp : loaded;
   const [shareHtml, setShareHtml] = useState('');
   const [replyHtml, setReplyHtml] = useState('');
   const [resetKey, setResetKey] = useState(0);
@@ -39,11 +55,11 @@ const TravelOptionsPanel = ({ requestId, info, onChanged }) => {
   useEffect(() => {
     if (!info?.canManage || amount === '' || Number(amount) <= 0) { setCheck(null); return undefined; }
     const t = setTimeout(() => {
-      api.get(`/requests/${requestId}/options/policy-check`, { params: { amount } })
+      api.get(`/requests/${requestId}/options/policy-check`, { params: { amount, service: service || undefined } })
         .then((r) => setCheck(r.data)).catch(() => setCheck(null));
     }, 400);
     return () => clearTimeout(t);
-  }, [amount, info?.canManage, requestId]);
+  }, [amount, info?.canManage, requestId, service]);
 
   if (!info) return null;
   const showPanel = info.stepOpen || messages.length > 0 || info.amount !== null;
@@ -56,6 +72,7 @@ const TravelOptionsPanel = ({ requestId, info, onChanged }) => {
       const r = await fn();
       setMsg({ type: 'success', text: r.data?.message || 'Done.' });
       after?.();
+      setReloadKey((k) => k + 1);
       onChanged?.();
     } catch (err) {
       setMsg({ type: 'danger', text: err.response?.data?.message || (err.response?.status === 413 ? 'Too large — paste smaller files.' : 'Something went wrong.') });
@@ -70,18 +87,19 @@ const TravelOptionsPanel = ({ requestId, info, onChanged }) => {
     return /<img\b|<a\b/i.test(clean) || clean.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim().length > 0;
   };
 
-  const share = () => run(() => api.post(`/requests/${requestId}/options/share`, { html: sanitizeHtml(shareHtml) }), clearEditors);
-  const reply = () => run(() => api.post(`/requests/${requestId}/options/select`, { html: sanitizeHtml(replyHtml) }), clearEditors);
-  const complete = () => run(() => api.post(`/requests/${requestId}/options/complete`, { amount, comment }));
+  const svc = service || undefined;
+  const share = () => run(() => api.post(`/requests/${requestId}/options/share`, { html: sanitizeHtml(shareHtml), service: svc }), clearEditors);
+  const reply = () => run(() => api.post(`/requests/${requestId}/options/select`, { html: sanitizeHtml(replyHtml), service: svc }), clearEditors);
+  const complete = () => run(() => api.post(`/requests/${requestId}/options/complete`, { amount, comment, service: svc }));
   const decide = (action) => {
     if (!comment.trim()) { setMsg({ type: 'danger', text: 'Write a comment first.' }); return; }
-    run(() => api.post(`/requests/${requestId}/options/decision`, { action, comment }));
+    run(() => api.post(`/requests/${requestId}/options/decision`, { action, comment, service: svc }));
   };
 
   return (
     <div className="card border-0 shadow-sm mb-4">
       <div className="card-body">
-        <h6 className="fw-semibold mb-1">Travel Options &amp; Amount</h6>
+        <h6 className="fw-semibold mb-1">{info.serviceLabel ? `${info.serviceLabel} — ` : ''}Travel Options &amp; Amount</h6>
         <div className="small text-muted mb-3">
           {info.stepOpen
             ? (info.status === 'Shared' ? 'Options were shared with the traveler — waiting for their reply.'

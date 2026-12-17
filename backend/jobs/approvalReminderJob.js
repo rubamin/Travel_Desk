@@ -31,16 +31,18 @@ async function runApprovalReminderJob() {
     const pendingManager = await pool.request()
       .input('staleHours', sql.Int, STALE_HOURS)
       .query(`
-        SELECT tr.request_id, tr.requester_code, tr.approver_user_id, tr.current_step_since AS acted_at
-        FROM tbl_travel_requests tr
-        WHERE tr.status = 'Pending Manager' AND tr.current_step_since <= DATEADD(HOUR, -@staleHours, GETUTCDATE())
+        -- One workflow per service (database/scripts/047): each service's open step.
+        SELECT tr.request_id, tr.requester_code, st.approver_user_id, st.current_step_since AS acted_at, st.service_type
+        FROM tbl_request_service_tracks st
+        INNER JOIN tbl_travel_requests tr ON tr.request_id = st.request_id
+        WHERE st.track_status = 'Pending Manager' AND st.current_step_since <= DATEADD(HOUR, -@staleHours, GETUTCDATE())
       `);
 
     let managerReminderCount = 0;
     for (const row of pendingManager.recordset) {
       if (!row.approver_user_id) continue;
       const message =
-        `Reminder: request #${row.request_id} from ${row.requester_code} has been awaiting your ` +
+        `Reminder: request #${row.request_id} (${row.service_type}) from ${row.requester_code} has been awaiting your ` +
         `approval since ${formatDateTime(row.acted_at)}.`;
       // eslint-disable-next-line no-await-in-loop
       await notify(row.approver_user_id, row.request_id, message, ['Email'], null, {
@@ -53,21 +55,23 @@ async function runApprovalReminderJob() {
     const pendingHr = await pool.request()
       .input('staleHours', sql.Int, STALE_HOURS)
       .query(`
-        SELECT tr.request_id, tr.requester_code, tr.current_step_since AS acted_at
-        FROM tbl_travel_requests tr
-        WHERE tr.status = 'Pending HR' AND tr.current_step_since <= DATEADD(HOUR, -@staleHours, GETUTCDATE())
+        SELECT tr.request_id, tr.requester_code, st.current_step_since AS acted_at, st.service_type
+        FROM tbl_request_service_tracks st
+        INNER JOIN tbl_travel_requests tr ON tr.request_id = st.request_id
+        WHERE st.track_status = 'Pending HR' AND st.current_step_since <= DATEADD(HOUR, -@staleHours, GETUTCDATE())
       `);
 
     let hrReminderCount = 0;
     for (const row of pendingHr.recordset) {
       // eslint-disable-next-line no-await-in-loop
       const message =
-        `Reminder: request #${row.request_id} from ${row.requester_code} has been awaiting Admin / HR action ` +
+        `Reminder: request #${row.request_id} (${row.service_type}) from ${row.requester_code} has been awaiting Admin / HR action ` +
         `since ${formatDateTime(row.acted_at)}.`;
       // Every Responsible Person of the mapping(s); CC users are CC'd on the e-mail.
       // eslint-disable-next-line no-await-in-loop
       const notified = await notifyServiceTeams(row.request_id, message, {
         channels: ['Email'],
+        services: [row.service_type],
         email: {
           template: 'approval_reminder_hr',
           vars: { requesterCode: row.requester_code, pendingSince: formatDateTime(row.acted_at), pendingHours: STALE_HOURS }

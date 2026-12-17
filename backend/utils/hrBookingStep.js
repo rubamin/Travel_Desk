@@ -2,6 +2,9 @@ const { sql } = require('../config/db');
 const { resolveHRAdminsForRequest, isResponsibleFor } = require('./hrRouting');
 const { ROLES } = require('./rbac');
 const { getBookingItems, servicePolicyStatus, quoteServiceOf } = require('./bookingItems');
+const {
+  loadTracks, coveredServicesSync, trackHandlingSync, isTrackAtHrBooking, serviceLabel
+} = require('./serviceTracks');
 
 /**
  * Admin / HR books INSIDE the approval workflow (database/scripts/028).
@@ -44,6 +47,33 @@ const isHrStepOpen = (travelRequest) => Boolean(travelRequest)
   && travelRequest.status === 'Pending HR'
   && (!travelRequest.current_approval_level || travelRequest.current_approval_level === 'HRAdmin');
 
+/**
+ * One workflow per service (database/scripts/047): may Admin / HR book /
+ * change `serviceType` now? Booking is open while that service's own
+ * workflow is at its Admin / HR - Booking step, and once that service's
+ * workflow is fully approved (a workflow with no Admin / HR step books
+ * after approval; corrections). Requests with no tracks follow the old
+ * request-level rule. Returns an error message, or null.
+ */
+async function serviceBookingBlockedReason(pool, travelRequest, serviceType) {
+  if (!travelRequest) return 'Travel request not found.';
+  const tracks = await loadTracks(pool, travelRequest.request_id);
+  const track = tracks.length ? trackHandlingSync(travelRequest, serviceType, tracks) : null;
+  if (!track) return bookingBlockedReason(travelRequest);
+  const label = serviceLabel(serviceType);
+  if (travelRequest.status === 'Rejected' || track.track_status === 'Rejected') return `The ${label} part of this request was rejected — it can't be booked.`;
+  if (isTrackAtHrBooking(track) || track.track_status === 'Approved') return null;
+  if (track.track_status === 'Needs More Info') return `The ${label} part was sent back to the requester — booking opens again after they resubmit it.`;
+  return `The ${label} workflow is still with an approver. Booking opens when it reaches its Admin / HR - Booking step.`;
+}
+
+/** Is `serviceType` being booked inside its workflow right now (its Admin / HR - Booking step is open)? */
+async function isServiceHrStepOpen(pool, travelRequest, serviceType) {
+  const tracks = await loadTracks(pool, travelRequest.request_id);
+  if (!tracks.length) return isHrStepOpen(travelRequest);
+  return isTrackAtHrBooking(trackHandlingSync(travelRequest, serviceType, tracks));
+}
+
 /** Returns an error message when Admin / HR may not book now, else null. */
 function bookingBlockedReason(travelRequest) {
   if (!travelRequest) return 'Travel request not found.';
@@ -62,7 +92,7 @@ function bookingBlockedReason(travelRequest) {
 async function loadRequest(pool, requestId) {
   return (await pool.request().input('id', sql.Int, requestId).query(`
     SELECT request_id, trip_mode, flight_scope, requester_code, target_employee_code, approver_user_id,
-           status, booking_for, current_approval_level
+           status, booking_for, current_approval_level, hotel_required, car_required
     FROM tbl_travel_requests WHERE request_id = @id
   `)).recordset[0] || null;
 }
@@ -85,10 +115,27 @@ async function loadServiceApprovals(pool, requestId) {
 /**
  * Where the Admin / HR step stands, service by service.
  * `user` (optional) marks which services are this user's ("mine").
+ * `service` (optional): the Admin / HR - Booking step of THAT service's
+ * workflow (database/scripts/047) — only the services it covers.
  */
-async function getHrStepStatus(pool, requestId, user = null) {
+async function getHrStepStatus(pool, requestId, user = null, { service = null } = {}) {
   const travelRequest = await loadRequest(pool, requestId);
   if (!travelRequest) return null;
+  const tracks = await loadTracks(pool, requestId);
+  let onlyServices = null;
+  let stepOpen = isHrStepOpen(travelRequest);
+  if (tracks.length) {
+    const track = service ? trackHandlingSync(travelRequest, service, tracks) : null;
+    if (track) {
+      onlyServices = coveredServicesSync(travelRequest, track.service_type, tracks);
+      stepOpen = isTrackAtHrBooking(track);
+    } else {
+      // No service named: every service whose own workflow is at its Admin / HR - Booking step.
+      const open = tracks.filter(isTrackAtHrBooking);
+      onlyServices = open.flatMap((t) => coveredServicesSync(travelRequest, t.service_type, tracks));
+      stepOpen = open.length > 0;
+    }
+  }
 
   const items = await getBookingItems(pool, travelRequest);
   const resolution = await resolveHRAdminsForRequest(Number(requestId));
@@ -109,6 +156,7 @@ async function getHrStepStatus(pool, requestId, user = null) {
 
   for (const svc of resolution.services) {
     const serviceType = svc.serviceType;
+    if (onlyServices && !onlyServices.includes(serviceType)) continue;
     const quoteService = quoteServiceOf(serviceType);
     const svcItems = items.filter((i) => i.serviceType === serviceType);
     // eslint-disable-next-line no-await-in-loop
@@ -167,7 +215,8 @@ async function getHrStepStatus(pool, requestId, user = null) {
   return {
     requestId: Number(requestId),
     status: travelRequest.status,
-    stepOpen: isHrStepOpen(travelRequest),
+    service: service || null,
+    stepOpen,
     services,
     myServices: mine.map((s) => s.serviceType),
     myReady: mine.length > 0 && mine.every((s) => s.ready || s.approved),
@@ -251,17 +300,21 @@ async function releaseBookedTickets(pool, requestId) {
  *   'reset'  — re-submitted / sent back: HR must approve again next round
  *   'reject' — rejected: the above-policy bookings are rejected too
  */
-async function clearHrStep(pool, requestId, outcome = 'reset') {
+async function clearHrStep(pool, requestId, outcome = 'reset', services = null) {
+  // `services`: only these services (one service's own workflow — 047); null = all.
+  const list = Array.isArray(services) ? services.filter((x) => /^[A-Za-z-]{1,30}$/.test(String(x))) : null;
+  if (list && list.length === 0) return;
+  const only = list ? ` AND service_type IN (${list.map((x) => `'${x}'`).join(', ')})` : '';
   try {
-    await pool.request().input('id', sql.Int, requestId).query('DELETE FROM tbl_hr_service_approvals WHERE request_id = @id');
+    await pool.request().input('id', sql.Int, requestId).query(`DELETE FROM tbl_hr_service_approvals WHERE request_id = @id${only}`);
   } catch (error) {
     if (error.number !== 208) throw error;
     return;
   }
   await pool.request().input('id', sql.Int, requestId).query(
     outcome === 'reject'
-      ? "UPDATE tbl_tickets SET deviation_status = 'Rejected', deviation_action_at = GETUTCDATE() WHERE request_id = @id AND deviation_status = 'InWorkflow'"
-      : "UPDATE tbl_tickets SET deviation_status = NULL WHERE request_id = @id AND deviation_status = 'InWorkflow'"
+      ? `UPDATE tbl_tickets SET deviation_status = 'Rejected', deviation_action_at = GETUTCDATE() WHERE request_id = @id AND deviation_status = 'InWorkflow'${only}`
+      : `UPDATE tbl_tickets SET deviation_status = NULL WHERE request_id = @id AND deviation_status = 'InWorkflow'${only}`
   );
 }
 
@@ -306,6 +359,8 @@ module.exports = {
   BOOKING_STATUSES,
   isHrStepOpen,
   bookingBlockedReason,
+  serviceBookingBlockedReason,
+  isServiceHrStepOpen,
   getHrStepStatus,
   approveHrServices,
   revokeHrServiceApproval,

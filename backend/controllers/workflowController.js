@@ -103,7 +103,8 @@ const previewForBooking = async (req, res) => {
       bookingFor: req.query.bookingFor || 'Self',
       memberEmployeeIds: idList(req.query.memberIds),
       selectedBusinessHeadId: Number(req.query.businessHeadId) || null,
-      hotelRequired: req.query.hotelRequired === 'true' || req.query.hotelRequired === '1'
+      hotelRequired: req.query.hotelRequired === 'true' || req.query.hotelRequired === '1',
+      carRequired: req.query.carRequired === 'true' || req.query.carRequired === '1'
     });
     return res.status(200).json(preview);
   } catch (error) {

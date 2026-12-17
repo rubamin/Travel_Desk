@@ -7,7 +7,12 @@ const {
   activateNextStep, applyOptionsDeviation, notifyMappedHrAdmins, roleLabel
 } = require('../utils/approvalWorkflow');
 const { computeQuoteCap, rupees } = require('../utils/policyCaps');
-const { quotationsEnabledForRequest, requestTypeOfRow } = require('../utils/requestTypeSettings');
+const { quotationsEnabledForRequest } = require('../utils/requestTypeSettings');
+const {
+  loadTracks, setTrack, mainServiceOf, servicesOfRequest, isTrackAtOptions, serviceLabel
+} = require('../utils/serviceTracks');
+const { quoteServiceOf } = require('../utils/bookingItems');
+const { getHandledServices, handles } = require('../utils/hrAccess');
 const { canUserViewRequest } = require('./requestController');
 const { sanitizeRichHtml, richTextHasContent, MAX_HTML_BYTES } = require('../utils/richText');
 const { applyStepDecision } = require('./approvalController');
@@ -15,6 +20,12 @@ const { applyStepDecision } = require('./approvalController');
 /**
  * Admin / HR "Travel Options" step (workflow step HROptions — see
  * utils/approvalWorkflow.js and database/scripts/043).
+ *
+ * ONE PER SERVICE (database/scripts/047): every service of a request runs
+ * its own workflow, so each service (Train / Flight / Car / Hotel) whose
+ * workflow has this step gets its own options, reply and amount. Every
+ * endpoint takes `service` (query for GET, body for POST); without it the
+ * request's main service is used.
  *
  *   1. (optional) Admin / HR shares the travel options with the traveler as
  *      rich text — images / PDFs pasted right inside the text.  POST /options/share
@@ -32,16 +43,54 @@ const { applyStepDecision } = require('./approvalController');
 
 const MAX_OPTIONS = 10;
 
-async function loadRow(pool, id) {
-  return (await pool.request().input('id', sql.Int, id).query(`
+/**
+ * The request + the Travel Options state of ONE service's workflow
+ * (`row.service`, `row.track`; the options_* / status fields are that
+ * service's). null when the request does not exist.
+ */
+async function loadRow(pool, id, service = null) {
+  const req = (await pool.request().input('id', sql.Int, id).query(`
     SELECT request_id, requester_code, target_employee_code, status, current_approval_level, approver_user_id,
-           trip_mode, flight_scope, booking_for, budget_amount,
-           options_status, options_amount, options_policy_cap, options_policy_basis, options_deviation, options_not_eligible
+           trip_mode, flight_scope, booking_for, budget_amount, hotel_required, car_required
     FROM tbl_travel_requests WHERE request_id = @id
   `)).recordset[0] || null;
+  if (!req) return null;
+  const all = servicesOfRequest(req);
+  const svc = service && all.includes(service) ? service : mainServiceOf(req);
+  const track = (await loadTracks(pool, id)).find((t) => t.service_type === svc) || null;
+  return {
+    ...req,
+    request_status: req.status,
+    service: svc,
+    track,
+    serviceValid: !service || all.includes(service),
+    status: track ? track.track_status : null,
+    current_approval_level: track ? track.current_approval_level : null,
+    approver_user_id: track ? track.approver_user_id : null,
+    options_status: track ? track.options_status : null,
+    options_amount: track ? track.options_amount : null,
+    options_policy_cap: track ? track.options_policy_cap : null,
+    options_policy_basis: track ? track.options_policy_basis : null,
+    options_deviation: track ? track.options_deviation : null,
+    options_not_eligible: track ? track.options_not_eligible : null
+  };
 }
 
-const isOptionsStepOpen = (row) => Boolean(row) && row.status === 'Pending HR' && row.current_approval_level === 'HROptions';
+const isOptionsStepOpen = (row) => Boolean(row) && isTrackAtOptions(row.track);
+
+/** Admin / HR of THIS service (Main Admin: any). */
+async function handlesService(user, id, service) {
+  if (!(await assertHRAdminHandlesRequest(user, id))) return false;
+  return handles(await getHandledServices(user, id), service);
+}
+
+const serviceOfReq = (req) => {
+  const v = req.body?.service || req.query?.service;
+  return v ? String(v) : null;
+};
+
+// Option messages of one service (messages from before 047 have none: the main service's).
+const MESSAGE_SERVICE_SQL = '(m.service_type = @svc OR (m.service_type IS NULL AND @svc = @main))';
 
 async function travelerIds(pool, row) {
   const r = await pool.request()
@@ -67,7 +116,7 @@ async function notifyTravelerAndRequester(pool, row, message) {
   }
 }
 
-const serviceOfRow = (row) => (row.trip_mode === 'Flight' ? 'Flight' : row.trip_mode);
+const serviceOfRow = (row) => quoteServiceOf(row.service);
 
 function migrationError(res, error) {
   if (error.number === 207 || error.number === 208) {
@@ -82,30 +131,33 @@ const getOptions = async (req, res) => {
   const id = Number(req.params.id);
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
-    const isHr = await assertHRAdminHandlesRequest(req.user, id);
-    if (!isHr && !(await canUserViewRequest(pool, req.user, row))) {
+    const isHr = await handlesService(req.user, id, row.service);
+    if (!isHr && !(await assertHRAdminHandlesRequest(req.user, id)) && !(await canUserViewRequest(pool, req.user, { ...row, status: row.request_status }))) {
       return res.status(403).json({ message: 'You do not have access to this request.' });
     }
-    // Rich-text conversation of the current approval round (046).
+    // Rich-text conversation of the current approval round (046), this service only (047).
     let messages = [];
     try {
-      messages = (await pool.request().input('id', sql.Int, id).query(`
+      messages = (await pool.request().input('id', sql.Int, id).input('svc', sql.VarChar, row.service)
+        .input('main', sql.VarChar, mainServiceOf(row)).query(`
         SELECT m.message_id, m.round_no, m.author_kind, m.body_html, m.created_at, e.employee_name AS author_name
         FROM tbl_travel_option_messages m
         LEFT JOIN tbl_employees e ON e.id = m.author_user_id
-        WHERE m.request_id = @id AND m.is_active = 1
+        WHERE m.request_id = @id AND m.is_active = 1 AND ${MESSAGE_SERVICE_SQL}
         ORDER BY m.message_id
       `)).recordset;
     } catch (error) {
-      if (error.number !== 208) throw error;
+      if (error.number !== 208 && error.number !== 207) throw error;
     }
     const options = [];
     const stepOpen = isOptionsStepOpen(row);
     const traveler = await isTravelerOrRequester(pool, req.user, row);
     return res.status(200).json({
-      requestType: requestTypeOfRow(row),
+      service: row.service,
+      serviceLabel: serviceLabel(row.service),
+      requestType: row.service,
       quotationsEnabled: await quotationsEnabledForRequest(pool, id),
       stepOpen,
       status: row.options_status,
@@ -118,6 +170,7 @@ const getOptions = async (req, res) => {
       currentLevel: row.current_approval_level,
       currentLevelLabel: row.current_approval_level ? roleLabel(row.current_approval_level) : null,
       isCurrentApprover: row.status === 'Pending Manager' && row.approver_user_id === req.user.userId,
+      trackStatus: row.status,
       canManage: stepOpen && isHr,
       canSelect: stepOpen && traveler && row.options_status === 'Shared',
       messages,
@@ -135,9 +188,9 @@ const policyCheck = async (req, res) => {
   const id = Number(req.params.id);
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
-    if (!(await assertHRAdminHandlesRequest(req.user, id))) return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
+    if (!(await handlesService(req.user, id, row.service))) return res.status(403).json({ message: `You are not the Admin / HR mapped to ${serviceLabel(row.service)} on this request.` });
     const cap = await computeQuoteCap(pool, id, serviceOfRow(row));
     const amount = Number(req.query.amount);
     return res.status(200).json({
@@ -162,10 +215,10 @@ const shareOptions = async (req, res) => {
 
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
-    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: 'This request is not at the Admin / HR Travel Options step.' });
-    if (!(await assertHRAdminHandlesRequest(req.user, id))) return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
+    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: `${serviceLabel(row.service)} of this request is not at the Admin / HR Travel Options step.` });
+    if (!(await handlesService(req.user, id, row.service))) return res.status(403).json({ message: `You are not the Admin / HR mapped to ${serviceLabel(row.service)} on this request.` });
 
     const round = (await pool.request().input('id', sql.Int, id)
       .query('SELECT ISNULL(MAX(round_no), 0) + 1 AS r FROM tbl_travel_option_messages WHERE request_id = @id')).recordset[0].r;
@@ -174,14 +227,17 @@ const shareOptions = async (req, res) => {
       .input('round', sql.Int, round)
       .input('uid', sql.Int, req.user.userId)
       .input('html', sql.NVarChar(sql.MAX), html)
+      .input('svc', sql.VarChar, row.service)
       .query(`
-        INSERT INTO tbl_travel_option_messages (request_id, round_no, author_user_id, author_kind, body_html)
-        VALUES (@id, @round, @uid, 'HR', @html);
-        UPDATE tbl_travel_requests SET options_status = 'Shared', current_step_since = GETUTCDATE() WHERE request_id = @id;
+        INSERT INTO tbl_travel_option_messages (request_id, round_no, author_user_id, author_kind, body_html, service_type)
+        VALUES (@id, @round, @uid, 'HR', @html, @svc);
       `);
+    await setTrack(pool, id, row.service, { options_status: 'Shared' }, { touch: true });
+    await pool.request().input('id', sql.Int, id)
+      .query("UPDATE tbl_travel_requests SET options_status = 'Shared' WHERE request_id = @id");
 
-    await recordAudit(id, req.user.userId, 'TravelOptionsShared', null, 'Travel options shared with the traveler');
-    await notifyTravelerAndRequester(pool, row, `Request #${id}: Admin / HR shared travel options with you — open the request, reply with the option you choose and send it back.`);
+    await recordAudit(id, req.user.userId, 'TravelOptionsShared', null, `${serviceLabel(row.service)} travel options shared with the traveler`);
+    await notifyTravelerAndRequester(pool, row, `Request #${id}: Admin / HR shared ${serviceLabel(row.service)} options with you — open the request, reply with the option you choose and send it back.`);
     return res.status(200).json({ message: 'Options shared with the traveler. The request waits for their reply.' });
   } catch (error) {
     if (migrationError(res, error)) return undefined;
@@ -199,26 +255,32 @@ const selectOption = async (req, res) => {
   if (!richTextHasContent(html)) return res.status(400).json({ message: 'Write which option you choose (you can paste a screenshot / PDF too).' });
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
     if (!(await isTravelerOrRequester(pool, req.user, row))) return res.status(403).json({ message: 'Only the traveler / requester can reply.' });
     if (!isOptionsStepOpen(row) || row.options_status !== 'Shared') {
       return res.status(409).json({ message: 'There are no options waiting for your reply on this request.' });
     }
-    const round = (await pool.request().input('id', sql.Int, id)
-      .query('SELECT ISNULL(MAX(round_no), 1) AS r FROM tbl_travel_option_messages WHERE request_id = @id AND is_active = 1')).recordset[0].r;
+    const round = (await pool.request().input('id', sql.Int, id).input('svc', sql.VarChar, row.service)
+      .input('main', sql.VarChar, mainServiceOf(row))
+      .query(`SELECT ISNULL(MAX(m.round_no), 1) AS r FROM tbl_travel_option_messages m
+              WHERE m.request_id = @id AND m.is_active = 1 AND ${MESSAGE_SERVICE_SQL}`)).recordset[0].r;
     await pool.request()
       .input('id', sql.Int, id)
       .input('round', sql.Int, round)
       .input('uid', sql.Int, req.user.userId)
       .input('html', sql.NVarChar(sql.MAX), html)
+      .input('svc', sql.VarChar, row.service)
       .query(`
-        INSERT INTO tbl_travel_option_messages (request_id, round_no, author_user_id, author_kind, body_html)
-        VALUES (@id, @round, @uid, 'Traveler', @html);
-        UPDATE tbl_travel_requests SET options_status = 'Selected', current_step_since = GETUTCDATE() WHERE request_id = @id;
+        INSERT INTO tbl_travel_option_messages (request_id, round_no, author_user_id, author_kind, body_html, service_type)
+        VALUES (@id, @round, @uid, 'Traveler', @html, @svc);
       `);
-    await recordAudit(id, req.user.userId, 'TravelOptionSelected', null, 'Traveler replied with the chosen option');
-    await notifyMappedHrAdmins(id, `Request #${id}: the traveler replied with the option they choose. Confirm the amount and complete the Travel Options step.`);
+    await setTrack(pool, id, row.service, { options_status: 'Selected' }, { touch: true });
+    const stillShared = (await loadTracks(pool, id)).some((t) => t.options_status === 'Shared' && isTrackAtOptions(t));
+    await pool.request().input('id', sql.Int, id).input('opt', sql.VarChar, stillShared ? 'Shared' : null)
+      .query('UPDATE tbl_travel_requests SET options_status = @opt WHERE request_id = @id');
+    await recordAudit(id, req.user.userId, 'TravelOptionSelected', null, `Traveler replied with the chosen ${serviceLabel(row.service)} option`);
+    await notifyMappedHrAdmins(id, `Request #${id}: the traveler replied with the ${serviceLabel(row.service)} option they choose. Confirm the amount and complete the Travel Options step.`, [row.service]);
     return res.status(200).json({ message: 'Your reply was sent to Admin / HR.' });
   } catch (error) {
     if (migrationError(res, error)) return undefined;
@@ -233,10 +295,10 @@ const completeOptions = async (req, res) => {
   const comment = String(req.body?.comment || '').trim().slice(0, 500);
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
-    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: 'This request is not at the Admin / HR Travel Options step.' });
-    if (!(await assertHRAdminHandlesRequest(req.user, id))) return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
+    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: `${serviceLabel(row.service)} of this request is not at the Admin / HR Travel Options step.` });
+    if (!(await handlesService(req.user, id, row.service))) return res.status(403).json({ message: `You are not the Admin / HR mapped to ${serviceLabel(row.service)} on this request.` });
     if (row.options_status === 'Shared') {
       return res.status(409).json({ message: 'Options were shared with the traveler — wait for their selection (or share new options).' });
     }
@@ -262,37 +324,37 @@ const completeOptions = async (req, res) => {
       });
     }
 
-    await pool.request()
-      .input('id', sql.Int, id)
-      .input('amount', sql.Decimal(12, 2), amount)
-      .input('cap', sql.Decimal(12, 2), cap.cap)
-      .input('basis', sql.NVarChar, String(cap.basis || '').slice(0, 500))
-      .input('dev', sql.Bit, over ? 1 : 0)
-      .input('ne', sql.Bit, notEligible ? 1 : 0)
-      .query(`
-        UPDATE tbl_travel_requests
-        SET options_amount = @amount, options_policy_cap = @cap, options_policy_basis = @basis,
-            options_deviation = @dev, options_not_eligible = @ne,
-            policy_deviation = CASE WHEN @dev = 1 THEN 1 ELSE policy_deviation END
-        WHERE request_id = @id
-      `);
+    await setTrack(pool, id, row.service, {
+      options_amount: amount,
+      options_policy_cap: cap.cap,
+      options_policy_basis: String(cap.basis || '').slice(0, 500),
+      options_deviation: over ? 1 : 0,
+      options_not_eligible: notEligible ? 1 : 0
+    });
+    if (over) {
+      await pool.request().input('id', sql.Int, id)
+        .query('UPDATE tbl_travel_requests SET policy_deviation = 1 WHERE request_id = @id');
+    }
 
     const chosen = selected ? '' : (row.options_status === 'Selected' ? 'Traveler chose an option (see Travel Options). ' : '');
     const policyText = cap.cap === null && !notEligible
       ? `No policy limit to check (${cap.basis}).`
       : (over ? (notEligible ? `NOT ELIGIBLE as per policy (${cap.basis}).` : `ABOVE POLICY — max ${rupees(cap.cap)}.`) : `Within policy (max ${rupees(cap.cap)}).`);
     const summary = `${chosen}Amount ${rupees(amount)}. ${policyText}${comment ? `\n${comment}` : ''}`;
-    await resolveStageOrInsert(pool, { requestId: id, approvalLevel: 'HROptions', approverUserId: req.user.userId, action: 'Approved', comment: summary });
+    await resolveStageOrInsert(pool, {
+      requestId: id, approvalLevel: 'HROptions', approverUserId: req.user.userId, action: 'Approved', comment: summary, service: row.service
+    });
 
     let deviationApprovers = [];
-    if (over) deviationApprovers = await applyOptionsDeviation(pool, id);
-    const next = await activateNextStep(pool, id);
+    if (over) deviationApprovers = await applyOptionsDeviation(pool, id, row.service);
+    const next = await activateNextStep(pool, id, row.service);
     await recordAudit(id, req.user.userId, 'TravelOptionsCompleted', null, summary);
 
-    const nextText = next.done ? 'it is fully approved' : `next: ${roleLabel(next.level)}${next.approverName ? ` (${next.approverName})` : ''}`;
-    await notifyTravelerAndRequester(pool, row, `Your request #${id}: Admin / HR confirmed ${rupees(amount)} — ${nextText}.${over ? ' The amount is outside your travel policy, so it needs policy deviation approval.' : ''}`);
+    const svcName = serviceLabel(row.service);
+    const nextText = next.done ? `${svcName} is fully approved` : `next: ${roleLabel(next.level)}${next.approverName ? ` (${next.approverName})` : ''}`;
+    await notifyTravelerAndRequester(pool, row, `Your request #${id} (${svcName}): Admin / HR confirmed ${rupees(amount)} — ${nextText}.${over ? ' The amount is outside your travel policy, so it needs policy deviation approval.' : ''}`);
     return res.status(200).json({
-      message: `Travel Options step complete (${rupees(amount)}). ${over ? `Above policy — ${deviationApprovers.length ? `deviation approval: ${deviationApprovers.join(' → ')}; ` : ''}approvers will see the policy alert. ` : ''}${next.done ? 'Request fully approved.' : `Sent to ${roleLabel(next.level)}${next.approverName ? ` (${next.approverName})` : ''}.`}`,
+      message: `${svcName}: Travel Options step complete (${rupees(amount)}). ${over ? `Above policy — ${deviationApprovers.length ? `deviation approval: ${deviationApprovers.join(' → ')}; ` : ''}approvers will see the policy alert. ` : ''}${next.done ? `${svcName} fully approved.` : `Sent to ${roleLabel(next.level)}${next.approverName ? ` (${next.approverName})` : ''}.`}`,
       next,
       deviation: over
     });
@@ -312,15 +374,20 @@ const optionsDecision = async (req, res) => {
   if (!comment) return res.status(400).json({ message: 'A comment is required.' });
   try {
     const pool = await connectDB();
-    const row = await loadRow(pool, id);
+    const row = await loadRow(pool, id, serviceOfReq(req));
     if (!row) return res.status(404).json({ message: 'Travel request not found.' });
-    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: 'This request is not at the Admin / HR Travel Options step.' });
-    if (!(await assertHRAdminHandlesRequest(req.user, id))) return res.status(403).json({ message: 'You are not the Admin / HR mapped to this request.' });
-    await resolveStageOrInsert(pool, { requestId: id, approvalLevel: 'HROptions', approverUserId: req.user.userId, action, comment });
-    const result = await applyStepDecision(pool, id, action);
-    await recordAudit(id, req.user.userId, `HROptions${action}`, `status=${row.status}`, `status=${result.status}`);
-    await notifyTravelerAndRequester(pool, row, `Your request #${id} was ${action === 'Rejected' ? 'rejected' : 'sent back for more information'} by Admin / HR: ${comment}`);
-    return res.status(200).json({ message: `Request ${action === 'Rejected' ? 'rejected' : 'sent back'}.`, status: result.status });
+    if (!isOptionsStepOpen(row)) return res.status(409).json({ message: `${serviceLabel(row.service)} of this request is not at the Admin / HR Travel Options step.` });
+    if (!(await handlesService(req.user, id, row.service))) return res.status(403).json({ message: `You are not the Admin / HR mapped to ${serviceLabel(row.service)} on this request.` });
+    await resolveStageOrInsert(pool, {
+      requestId: id, approvalLevel: 'HROptions', approverUserId: req.user.userId, action, comment, service: row.service
+    });
+    const result = await applyStepDecision(pool, id, action, row.service, comment);
+    const svcName = serviceLabel(row.service);
+    await recordAudit(id, req.user.userId, `HROptions${action}`, `${svcName}: status=${row.status}`, `${svcName}: status=${result.trackStatus}; request status=${result.status}`);
+    await notifyTravelerAndRequester(pool, row, action === 'Rejected'
+      ? `The ${svcName} part of your request #${id} was rejected by Admin / HR: ${comment}`
+      : `The ${svcName} part of your request #${id} was sent back by Admin / HR for more information: ${comment} — open the request, reply and resubmit it.`);
+    return res.status(200).json({ message: `${svcName} ${action === 'Rejected' ? 'rejected' : 'sent back to the requester'}.`, status: result.status });
   } catch (error) {
     console.error('Failed to record Travel Options decision:', error);
     return res.status(500).json({ message: 'Server error while recording the decision.' });

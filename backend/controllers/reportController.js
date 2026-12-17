@@ -124,22 +124,13 @@ const vendorPerformance = async (req, res) => {
 const pendingByServiceType = async (req, res) => {
   try {
     const pool = await connectDB();
+    // One workflow per service (database/scripts/047): each service waiting on Admin / HR.
     const result = await pool.request().query(`
-      ;WITH tr_ext AS (
-        SELECT tr.*,
-          CASE tr.trip_mode
-            WHEN 'Car' THEN 'Car'
-            WHEN 'Train' THEN 'Train'
-            WHEN 'Flight' THEN CASE WHEN tr.flight_scope = 'International' THEN 'Flight-International' ELSE 'Flight-Domestic' END
-          END AS derived_service_type
-        FROM tbl_travel_requests tr
-        WHERE tr.status = 'Pending HR'
-      )
-      SELECT derived_service_type AS service_type, COUNT(*) AS count FROM tr_ext GROUP BY derived_service_type
-      UNION ALL
-      SELECT 'Hotel' AS service_type, COUNT(*) AS count FROM tr_ext WHERE hotel_required = 1
-      UNION ALL
-      SELECT 'Car (add-on)' AS service_type, COUNT(*) AS count FROM tr_ext WHERE car_required = 1
+      SELECT st.service_type, COUNT(*) AS count
+      FROM tbl_request_service_tracks st
+      INNER JOIN tbl_travel_requests tr ON tr.request_id = st.request_id
+      WHERE st.track_status = 'Pending HR'
+      GROUP BY st.service_type
     `);
 
     return res.status(200).json({ rows: result.recordset.filter((r) => r.count > 0) });

@@ -38,7 +38,7 @@ const MODULES = [
     description: 'Travel requests, journeys, hotels, cars, group members, attachments, approvals, quotations, tickets, visa documents (and expense claims / settlements).',
     tables: ['tbl_travel_requests', 'tbl_travel_request_journey', 'tbl_travel_request_hotel', 'tbl_travel_request_cars',
       'tbl_travel_request_members', 'tbl_attachments', 'tbl_approval_log', 'tbl_quotations', 'tbl_tickets',
-      'tbl_hr_service_approvals', 'tbl_visa_document_requests', 'tbl_expense_claims', 'tbl_expense_claim_items',
+      'tbl_hr_service_approvals', 'tbl_request_service_tracks', 'tbl_visa_document_requests', 'tbl_expense_claims', 'tbl_expense_claim_items',
       'tbl_expense_claim_bills', 'tbl_settlements']
   },
   {

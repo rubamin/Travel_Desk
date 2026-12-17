@@ -16,7 +16,7 @@ import api from '../../services/api';
  * onBusinessHeadChange is given). `onPreview` gets every loaded preview.
  */
 const WorkflowRoute = ({
-  requestType, profile, isGroup, memberEmployeeIds, businessHeadId, onBusinessHeadChange, onPreview, hotelRequired
+  requestType, profile, isGroup, memberEmployeeIds, businessHeadId, onBusinessHeadChange, onPreview, hotelRequired, carRequired
 }) => {
   const [preview, setPreview] = useState(null);
   const [businessHeads, setBusinessHeads] = useState([]);
@@ -33,7 +33,9 @@ const WorkflowRoute = ({
         memberIds: isGroup && memberKey ? memberKey : undefined,
         businessHeadId: isGroup && businessHeadId ? businessHeadId : undefined,
         // Hotel Required: the Hotel workflow's steps are added (backend mergeHotelSteps).
-        hotelRequired: hotelRequired ? 'true' : undefined
+        // Each service runs its own workflow (backend database/scripts/047).
+        hotelRequired: hotelRequired ? 'true' : undefined,
+        carRequired: carRequired ? 'true' : undefined
       }
     })
       .then((res) => {
@@ -45,7 +47,7 @@ const WorkflowRoute = ({
     return () => { cancelled = true; };
     // onPreview is a callback prop — not a reason to reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestType, profile?.id, isGroup, memberKey, businessHeadId, hotelRequired]);
+  }, [requestType, profile?.id, isGroup, memberKey, businessHeadId, hotelRequired, carRequired]);
 
   // Business Heads to pick from, once one is travelling.
   useEffect(() => {
@@ -107,32 +109,37 @@ const WorkflowRoute = ({
           {bhTravelling && !onBusinessHeadChange && !preview.businessHeadPicked && (
             <div className="small text-danger">A Business Head is travelling — select the approving Business Head in the Booking For step.</div>
           )}
-          <ol className="small text-muted mb-0 ps-3 mt-1">
-            {preview.approval.map((step, index) => (
-              // eslint-disable-next-line react/no-array-index-key
-              <li key={`${step.role}-${index}`} className={(step.skipped || step.duplicate) && step.role !== 'HRAdmin' ? 'text-decoration-line-through' : ''}>
-                {step.label}
-                {step.approverName ? <>: <strong>{step.approverName}</strong></> : null}
-                {stepNote(step)}
-              </li>
-            ))}
-          </ol>
-          {Array.isArray(preview.deviation) && preview.deviation.length > 0 && (
-            <>
-              <div className="fw-semibold small mt-2">If the booking is above / outside the travel policy (Policy Deviation)</div>
-              <ol className="small text-muted mb-0 ps-3">
-                {/* Every step the Main Admin set, Admin / HR included — the user sees the whole route. */}
-                {preview.deviation.map((step, index) => (
+          {(preview.services && preview.services.length > 1 ? preview.services : [{ serviceType: null, approval: preview.approval, deviation: preview.deviation }]).map((svc) => (
+            <div key={svc.serviceType || 'main'} className={svc.serviceType ? 'mt-2' : ''}>
+              {svc.serviceType && <div className="small fw-semibold text-primary">{svc.label} — its own workflow</div>}
+              <ol className="small text-muted mb-0 ps-3 mt-1">
+                {svc.approval.map((step, index) => (
                   // eslint-disable-next-line react/no-array-index-key
-                  <li key={`dev-${step.role}-${index}`} className={(step.skipped || step.duplicate) && step.role !== 'HRAdmin' ? 'text-decoration-line-through' : ''}>
+                  <li key={`${step.role}-${index}`} className={(step.skipped || step.duplicate) && step.role !== 'HRAdmin' ? 'text-decoration-line-through' : ''}>
                     {step.label}
                     {step.approverName ? <>: <strong>{step.approverName}</strong></> : null}
                     {stepNote(step)}
                   </li>
                 ))}
               </ol>
-            </>
-          )}
+              {Array.isArray(svc.deviation) && svc.deviation.length > 0 && (
+                <>
+                  <div className="fw-semibold small mt-1">If {svc.label || 'the booking'} is above / outside the travel policy (Policy Deviation)</div>
+                  <ol className="small text-muted mb-0 ps-3">
+                    {/* Every step the Main Admin set, Admin / HR included — the user sees the whole route. */}
+                    {svc.deviation.map((step, index) => (
+                      // eslint-disable-next-line react/no-array-index-key
+                      <li key={`dev-${step.role}-${index}`} className={(step.skipped || step.duplicate) && step.role !== 'HRAdmin' ? 'text-decoration-line-through' : ''}>
+                        {step.label}
+                        {step.approverName ? <>: <strong>{step.approverName}</strong></> : null}
+                        {stepNote(step)}
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+            </div>
+          ))}
         </div>
       </div>
     </div>
@@ -148,7 +155,7 @@ const WorkflowRoute = ({
  */
 const ApprovalRoutePanel = ({
   profile, requestType = null, isGroup = false, memberEmployeeIds = [], businessHeadId = null, onBusinessHeadChange = null, onPreview = null,
-  hotelRequired = false
+  hotelRequired = false, carRequired = false
 }) => {
   if (requestType || isGroup) {
     return (
@@ -161,6 +168,7 @@ const ApprovalRoutePanel = ({
         onBusinessHeadChange={onBusinessHeadChange}
         onPreview={onPreview}
         hotelRequired={hotelRequired}
+        carRequired={carRequired}
       />
     );
   }

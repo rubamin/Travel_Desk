@@ -13,8 +13,9 @@ const {
 } = require('../utils/approvalWorkflow');
 const { quoteServiceOf, getBookingItems, servicePolicyStatus } = require('../utils/bookingItems');
 const {
-  isHrStepOpen, bookingBlockedReason, getHrStepStatus, revokeHrServiceApproval, ticketViewerScope, isTicketVisible
+  serviceBookingBlockedReason, isServiceHrStepOpen, getHrStepStatus, revokeHrServiceApproval, ticketViewerScope, isTicketVisible
 } = require('../utils/hrBookingStep');
+const { loadTracks, trackHandlingSync } = require('../utils/serviceTracks');
 
 const ITEM_TYPES = ['Journey', 'Hotel', 'Car'];
 
@@ -41,7 +42,7 @@ const TICKET_SELECT = `
 async function getTravelRequest(pool, requestId) {
   return (await pool.request().input('requestId', sql.Int, requestId).query(`
     SELECT request_id, trip_mode, flight_scope, requester_code, target_employee_code, approver_user_id, status, booking_for,
-           current_approval_level
+           current_approval_level, hotel_required, car_required
     FROM tbl_travel_requests WHERE request_id = @requestId
   `)).recordset[0] || null;
 }
@@ -64,13 +65,30 @@ async function getBookingDeviations(pool, travelRequest, items, services) {
   const labelOf = new Map(items.map((i) => [`${i.itemType}:${i.itemId}`, i.label]));
   const id = travelRequest.request_id;
 
-  // Above-policy bookings made at the Admin / HR step are decided by the
-  // request's own workflow — who it waits on now.
-  let workflowWaitingOn = null;
-  if (travelRequest.status === 'Pending Manager' && travelRequest.approver_user_id) {
-    const who = (await pool.request().input('uid', sql.Int, travelRequest.approver_user_id)
-      .query('SELECT employee_name FROM tbl_employees WHERE id = @uid')).recordset[0];
-    workflowWaitingOn = waitingOnText(travelRequest.current_approval_level, who?.employee_name);
+  // Above-policy bookings made at the Admin / HR step are decided by their
+  // service's own workflow (database/scripts/047) — who it waits on now.
+  const tracks = await loadTracks(pool, id);
+  const waitingCache = new Map();
+  const workflowWaitingOn = async (serviceType) => {
+    const track = tracks.length ? trackHandlingSync(travelRequest, serviceType, tracks) : null;
+    const level = track ? track.current_approval_level : travelRequest.current_approval_level;
+    const approverId = track ? (track.track_status === 'Pending Manager' ? track.approver_user_id : null)
+      : (travelRequest.status === 'Pending Manager' ? travelRequest.approver_user_id : null);
+    if (!approverId) return null;
+    const key = `${level}:${approverId}`;
+    if (!waitingCache.has(key)) {
+      const who = (await pool.request().input('uid', sql.Int, approverId)
+        .query('SELECT employee_name FROM tbl_employees WHERE id = @uid')).recordset[0];
+      waitingCache.set(key, waitingOnText(level, who?.employee_name));
+    }
+    return waitingCache.get(key);
+  };
+  const waitingByService = new Map();
+  for (const serviceType of new Set((await pool.request().input('id', sql.Int, id).query(
+    "SELECT DISTINCT service_type FROM tbl_tickets WHERE request_id = @id AND deviation_status = 'InWorkflow'"
+  )).recordset.map((r) => r.service_type))) {
+    // eslint-disable-next-line no-await-in-loop
+    waitingByService.set(serviceType, await workflowWaitingOn(serviceType));
   }
 
   const tickets = (await pool.request().input('id', sql.Int, id).query(`
@@ -112,7 +130,7 @@ async function getBookingDeviations(pool, travelRequest, items, services) {
         status: t.deviation_status,
         // eslint-disable-next-line no-nested-ternary
         waitingOn: t.deviation_status === 'Pending' ? waitingOnText(t.deviation_level, t.approver_name)
-          : (t.deviation_status === 'InWorkflow' ? (workflowWaitingOn || 'Approval workflow') : null),
+          : (t.deviation_status === 'InWorkflow' ? (waitingByService.get(t.service_type) || 'Approval workflow') : null),
         enteredBy: t.entered_by_name,
         enteredAt: t.uploaded_at,
         decisionBy: t.action_by_name,
@@ -264,16 +282,7 @@ const uploadTicketByHR = async (req, res) => {
     const travelRequest = await getTravelRequest(pool, id);
     if (!travelRequest) return res.status(404).json({ message: 'Travel request not found.' });
 
-    // Admin / HR books at the Admin / HR step of the approval workflow
-    // (or after approval when the workflow has no Admin / HR step).
-    const blocked = bookingBlockedReason(travelRequest);
-    if (blocked) return res.status(409).json({ message: blocked });
-    const inWorkflow = isHrStepOpen(travelRequest);
-
     // Which booking this entry is for (old clients may send none).
-    if (inWorkflow && !itemType) {
-      return res.status(400).json({ message: 'Pick the booking (journey / hotel / car) this entry is for.' });
-    }
     let item = null;
     if (itemType) {
       const items = await getBookingItems(pool, travelRequest);
@@ -287,6 +296,16 @@ const uploadTicketByHR = async (req, res) => {
       return res.status(400).json({ message: 'Pick the booking (journey / hotel / car) this remark is for.' });
     }
     const serviceType = item ? item.serviceType : itemServiceOf(travelRequest, 'Journey');
+
+    // Admin / HR books at the Admin / HR step of THIS service's workflow
+    // (or after that service is approved when its workflow has no Admin /
+    // HR step) — database/scripts/047.
+    const blocked = await serviceBookingBlockedReason(pool, travelRequest, serviceType);
+    if (blocked) return res.status(409).json({ message: blocked });
+    const inWorkflow = await isServiceHrStepOpen(pool, travelRequest, serviceType);
+    if (inWorkflow && !itemType) {
+      return res.status(400).json({ message: 'Pick the booking (journey / hotel / car) this entry is for.' });
+    }
 
     // One entry per booking: a second upload must Replace (or Delete) the first.
     let replaced = null;
@@ -491,12 +510,12 @@ const deleteTicketByHR = async (req, res) => {
     }
     const travelRequest = await getTravelRequest(pool, id);
     if (!travelRequest) return res.status(404).json({ message: 'Travel request not found.' });
-    const blocked = bookingBlockedReason(travelRequest);
-    if (blocked) return res.status(409).json({ message: blocked });
-
     const ticket = (await pool.request().input('ticketId', sql.Int, ticketId).input('requestId', sql.Int, id)
       .query('SELECT ticket_id, item_type, item_id, service_type, original_name, hr_remarks FROM tbl_tickets WHERE ticket_id = @ticketId AND request_id = @requestId')).recordset[0];
     if (!ticket) return res.status(404).json({ message: 'Entry not found on this request.' });
+    const ticketService = ticket.service_type || itemServiceOf(travelRequest, 'Journey');
+    const blocked = await serviceBookingBlockedReason(pool, travelRequest, ticketService);
+    if (blocked) return res.status(409).json({ message: blocked });
     if (ticket.service_type) {
       const services = await getHandledServices(req.user, Number(id));
       if (!handles(services, ticket.service_type)) {
@@ -505,7 +524,7 @@ const deleteTicketByHR = async (req, res) => {
     }
 
     await pool.request().input('ticketId', sql.Int, ticket.ticket_id).query('DELETE FROM tbl_tickets WHERE ticket_id = @ticketId');
-    if (isHrStepOpen(travelRequest) && ticket.service_type) {
+    if (ticket.service_type && await isServiceHrStepOpen(pool, travelRequest, ticket.service_type)) {
       await revokeHrServiceApproval(pool, Number(id), ticket.service_type);
     }
     await writeAuditLog({
@@ -755,7 +774,8 @@ const getHrStep = async (req, res) => {
     if (!(await canUserViewRequest(pool, req.user, travelRequest))) {
       return res.status(403).json({ message: 'You do not have permission to view this request.' });
     }
-    const status = await getHrStepStatus(pool, Number(id), req.user);
+    // ?service= : the Admin / HR - Booking step of that service's own workflow (047).
+    const status = await getHrStepStatus(pool, Number(id), req.user, { service: req.query.service ? String(req.query.service) : null });
     const isHrSide = req.user.role === ROLES.HR_ADMIN || req.user.role === ROLES.MAIN_ADMIN;
     status.services = status.services.map((s) => {
       if (isHrSide && s.mine) return s;
@@ -778,7 +798,7 @@ const getHrStep = async (req, res) => {
       status.businessHead = { name: bh.name, available: !bh.error, reason: bh.error };
     }
     status.referrals = (await pool.request().input('id', sql.Int, id).query(`
-      SELECT al.action, al.comment, al.acted_at, e.employee_name AS approver_name
+      SELECT al.action, al.comment, al.acted_at, al.service_type, e.employee_name AS approver_name
       FROM tbl_approval_log al LEFT JOIN tbl_employees e ON e.id = al.approver_user_id
       WHERE al.request_id = @id AND al.claim_id IS NULL AND al.workflow_stage = 'HRReferral'
       ORDER BY al.log_id
