@@ -9,6 +9,7 @@ const emptyForm = {
   company_code: '',
   company_name: '',
   profit_center: '',
+  profit_center_name: '',
   plant_location: '',
   department: '',
   business_unit: '',
@@ -66,6 +67,7 @@ const OrgMaster = () => {
       company_code: row.company_code,
       company_name: row.company_name,
       profit_center: row.profit_center,
+      profit_center_name: row.profit_center_name || '',
       plant_location: row.plant_location,
       department: row.department,
       business_unit: row.business_unit,
@@ -121,7 +123,7 @@ const OrgMaster = () => {
       <BulkUploadPanel
         templateName="org"
         title="Upload Org Master"
-        expectedColumns="Company Code, Company Name, Business Unit, Division, Plant / Location, Department, Profit Center"
+        expectedColumns="Company Code, Company Name, Business Unit, Division, Plant / Location, Department, Profit Center, Profit Center Name (optional)"
         onUpload={async (file) => {
           const formData = new FormData();
           formData.append('file', file);
@@ -147,6 +149,11 @@ const OrgMaster = () => {
               <label className="form-label">Profit Center</label>
               <input className="form-control" name="profit_center" value={form.profit_center} onChange={handleChange} required />
               <div className="form-text">Only the first 4 digits are kept — e.g. 1009A1005-IT is saved as 1009.</div>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Profit Center Name</label>
+              <input className="form-control" name="profit_center_name" value={form.profit_center_name} onChange={handleChange} maxLength={150} placeholder="e.g. Metal" />
+              <div className="form-text">Shown with the code in the Book Travel drop-down (e.g. 1001 - Metal). Applies to every row of this profit center.</div>
             </div>
             <div className="col-md-4">
               <label className="form-label">Plant Location</label>
@@ -194,13 +201,14 @@ const OrgMaster = () => {
                   <th>Company Code</th>
                   <th>Company Name</th>
                   <th>Profit Center</th>
+                  <th>Profit Center Name</th>
                   <th>Plant Location</th>
                   <th>Department</th>
                   <th>Business Unit</th>
                   <th>Division</th>
                   <th></th>
                 </tr>
-                <FilterRow columns={[null, { key: 'company_code' }, { key: 'company_name' }, { key: 'profit_center' }, { key: 'plant_location' }, { key: 'department' }, { key: 'business_unit' }, { key: 'division' }, null]} {...cf.rowProps} />
+                <FilterRow columns={[null, { key: 'company_code' }, { key: 'company_name' }, { key: 'profit_center' }, { key: 'profit_center_name' }, { key: 'plant_location' }, { key: 'department' }, { key: 'business_unit' }, { key: 'division' }, null]} {...cf.rowProps} />
               </thead>
               <tbody>
                 {rows.map((row, index) => (
@@ -209,6 +217,7 @@ const OrgMaster = () => {
                     <td>{row.company_code}</td>
                     <td>{row.company_name}</td>
                     <td>{row.profit_center}</td>
+                    <td>{row.profit_center_name || '—'}</td>
                     <td>{row.plant_location}</td>
                     <td>{row.department}</td>
                     <td>{row.business_unit}</td>
@@ -220,7 +229,7 @@ const OrgMaster = () => {
                   </tr>
                 ))}
                 {rows.length === 0 && !loading && (
-                  <tr><td colSpan={9} className="text-center text-muted py-4">No organizations found.</td></tr>
+                  <tr><td colSpan={10} className="text-center text-muted py-4">No organizations found.</td></tr>
                 )}
               </tbody>
             </table>

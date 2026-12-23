@@ -1,5 +1,5 @@
 const express = require('express');
-const { listProfitCenters } = require('../utils/orgLookup');
+const { listProfitCenters, profitCenterNames } = require('../utils/orgLookup');
 const { getCities } = require('../utils/locations');
 const { authenticate, authorize } = require('../middleware/authMiddleware');
 const { LOGIN_ROLES } = require('../utils/rbac');
@@ -15,11 +15,12 @@ const router = express.Router();
 
 router.use(authenticate, authorize(...LOGIN_ROLES));
 
-// GET /api/lookups/profit-centers -> { profitCenters: string[] }
+// GET /api/lookups/profit-centers
+//   -> { profitCenters: string[], names: { [code]: 'Profit Center Name' } }
 router.get('/profit-centers', async (req, res) => {
   try {
-    const profitCenters = await listProfitCenters();
-    return res.status(200).json({ profitCenters });
+    const [profitCenters, names] = await Promise.all([listProfitCenters(), profitCenterNames()]);
+    return res.status(200).json({ profitCenters, names });
   } catch (error) {
     console.error('Failed to list profit centers:', error);
     return res.status(500).json({ message: 'Server error while loading profit centers.' });

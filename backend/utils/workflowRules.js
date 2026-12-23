@@ -128,6 +128,10 @@ function validateRuleInput(input, { requestTypes, workflowRoles, maxSteps }) {
     });
     if (bad !== undefined) return `Unknown approver "${bad}" in the ${label} steps.`;
   }
+  // Self Approval (the traveler approves their own trip): one named person only.
+  if ([...approval, ...(deviation || [])].includes('Self') && matchType !== 'User') {
+    return 'Self Approval can only be used when the special workflow is for a Specific user.';
+  }
   return null;
 }
 

@@ -215,6 +215,7 @@ const SpecialWorkflows = () => {
               endLabel="Ready for booking"
               label={stepLabel}
               onPickUser={rememberUser}
+              allowSelf={form.matchType === 'User'}
             />
           </div>
           <div className="col-lg-6">
@@ -226,6 +227,7 @@ const SpecialWorkflows = () => {
               endLabel="Booking confirmed"
               label={stepLabel}
               onPickUser={rememberUser}
+              allowSelf={form.matchType === 'User'}
               emptyText="Empty: the normal policy deviation approvers are used."
               emptyVariant="light border"
             />

@@ -139,17 +139,19 @@ const TEMPLATES = {
     sheet: 'Org Master',
     exportSql: `
       SELECT company_code AS CompanyCode, company_name AS CompanyName, business_unit AS BusinessUnit,
-        division AS Division, plant_location AS PlantLocation, department AS Department, profit_center AS ProfitCenter
+        division AS Division, plant_location AS PlantLocation, department AS Department, profit_center AS ProfitCenter,
+        profit_center_name AS ProfitCenterName
       FROM tbl_organization ORDER BY company_code, profit_center`,
-    columns: ['CompanyCode', 'CompanyName', 'BusinessUnit', 'Division', 'PlantLocation', 'Department', 'ProfitCenter'],
+    columns: ['CompanyCode', 'CompanyName', 'BusinessUnit', 'Division', 'PlantLocation', 'Department', 'ProfitCenter', 'ProfitCenterName'],
     example: async () => ({
       CompanyCode: '1000', CompanyName: 'Rubamin Pvt Ltd', BusinessUnit: 'Metals', Division: 'Zinc',
-      PlantLocation: 'Vadodara', Department: 'IT', ProfitCenter: '1009'
+      PlantLocation: 'Vadodara', Department: 'IT', ProfitCenter: '1009', ProfitCenterName: 'HO'
     }),
     lists: [],
     notes: [
       'Required: CompanyCode, ProfitCenter, PlantLocation.',
       'ProfitCenter: the first 4 digits are used (e.g. "1009A1005-IT" is saved as 1009).',
+      'ProfitCenterName (optional): shown with the code in Book Travel (e.g. 1001 - Metal); blank keeps the existing name.',
       'Upload Org Master BEFORE Employee Master: every employee\'s Profit Center must exist here.'
     ]
   },

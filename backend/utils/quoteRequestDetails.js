@@ -52,7 +52,7 @@ async function loadQuoteRequestDetails(pool, requestId, service) {
   let cars = [];
   if (svc === tr.trip_mode) {
     const legs = await pool.request().input('requestId', sql.Int, requestId).query(`
-      SELECT leg_number, from_city, to_city, pickup_address, drop_address, departure_datetime, arrival_datetime
+      SELECT leg_number, from_city, to_city, pickup_address, drop_address, car_type, departure_datetime, arrival_datetime
       FROM tbl_travel_request_journey WHERE request_id = @requestId ORDER BY leg_number
     `);
     journeys = legs.recordset.map((l) => ({
@@ -61,6 +61,7 @@ async function loadQuoteRequestDetails(pool, requestId, service) {
       toCity: l.to_city,
       pickupAddress: l.pickup_address,
       dropAddress: l.drop_address,
+      carType: l.car_type || null,
       departure: l.departure_datetime,
       arrival: l.arrival_datetime
     }));
@@ -92,11 +93,12 @@ async function loadQuoteRequestDetails(pool, requestId, service) {
   } else if (svc === 'Car') {
     try {
       const rows = (await pool.request().input('requestId', sql.Int, requestId).query(`
-        SELECT car_number, city, pickup_address, drop_address, pickup_datetime, drop_datetime
+        SELECT car_number, car_type, city, pickup_address, drop_address, pickup_datetime, drop_datetime
         FROM tbl_travel_request_cars WHERE request_id = @requestId ORDER BY car_number
       `)).recordset;
       cars = rows.map((c) => ({
         number: c.car_number,
+        carType: c.car_type || null,
         city: c.city,
         pickupAddress: c.pickup_address,
         dropAddress: c.drop_address,

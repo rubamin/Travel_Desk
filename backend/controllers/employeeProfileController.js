@@ -1,7 +1,7 @@
 const { sql, connectDB } = require('../config/db');
 const { getEmployeeProfileById } = require('../utils/employeeProfile');
 const { ageSql } = require('../utils/age');
-const { canBookOnBehalf, allowedOnBehalfTargetRoles, GROUP_APPROVER_SQL, ROLES } = require('../utils/rbac');
+const { canBookOnBehalf, allowedOnBehalfTargetRoles, GROUP_APPROVER_SQL, ROLES, ROLE_LABELS } = require('../utils/rbac');
 const {
   SAVED_DOCUMENT_TYPES,
   getSavedDocumentsForUser,
@@ -62,6 +62,37 @@ const getEmployeeProfile = async (req, res) => {
  *                         MainAdmin, excluding the logged-in user — see
  *                         allowedGroupApproverRoles().
  */
+/**
+ * Why a booking-form search found nobody: the typed person exists but
+ * can't be picked here (role / inactive / yourself), or isn't in
+ * Employee Master at all.
+ */
+async function searchMissHint(pool, q, purpose, selfId) {
+  const match = (await pool.request()
+    .input('searchLike', sql.NVarChar, `%${q}%`)
+    .query(`
+      SELECT TOP 1 id, employee_code, employee_name, role, is_active
+      FROM tbl_employees
+      WHERE employee_name LIKE @searchLike OR employee_code LIKE @searchLike OR official_email LIKE @searchLike
+      ORDER BY is_active DESC, employee_name
+    `)).recordset[0];
+
+  const allowedRoles = allowedOnBehalfTargetRoles().map((r) => ROLE_LABELS[r] || r).join(' / ');
+  if (!match) {
+    return purpose === 'onbehalf'
+      ? `"${q}" is not in Employee Master. The On Behalf Of option is only for employees with the role ${allowedRoles}.`
+      : `"${q}" is not in your Employee Master. Check the name / code, add them as a Visitor, or ask the Main Admin to add the employee.`;
+  }
+  const who = `${match.employee_name} (${match.employee_code})`;
+  if (!match.is_active) return `${who} is inactive in Employee Master and cannot be selected.`;
+  if (purpose === 'onbehalf') {
+    return `${who} is ${ROLE_LABELS[match.role] || match.role || 'an employee'} — the On Behalf Of option is only for employees with the role ${allowedRoles}.`;
+  }
+  if (match.id === selfId) return `${who} is you — you are already Traveler 1 of this group.`;
+  if (match.role === ROLES.MAIN_ADMIN) return `${who} is the Main Admin and cannot be added as a traveler.`;
+  return `"${q}" is not in your Employee Master.`;
+}
+
 const searchEmployees = async (req, res) => {
   const q = (req.query.q || '').trim();
   const purpose = ['onbehalf', 'traveler', 'approver', 'admin'].includes(req.query.purpose) ? req.query.purpose : 'onbehalf';
@@ -71,7 +102,10 @@ const searchEmployees = async (req, res) => {
     return res.status(403).json({ message: 'Only the Main Admin can search all employees.' });
   }
 
-  if (q.length < 2) {
+  // The booking form's drop-downs (On Behalf Of, Group Booking traveler)
+  // open with the full list before anything is typed (browse = 1).
+  const browse = req.query.browse === '1' && (purpose === 'onbehalf' || purpose === 'traveler');
+  if (q.length < 2 && !(browse && q.length === 0)) {
     return res.status(200).json({ rows: [] });
   }
 
@@ -97,7 +131,7 @@ const searchEmployees = async (req, res) => {
     }
 
     const result = await request.query(`
-      SELECT TOP 20 id, employee_code, employee_name, name_as_per_aadhaar, official_email, mobile_number, designation, department, role,
+      SELECT TOP ${browse ? 500 : 20} id, employee_code, employee_name, name_as_per_aadhaar, official_email, mobile_number, designation, department, role,
              is_active, ${ageSql('date_of_birth')} AS age_years
       FROM tbl_employees
       WHERE ${purpose === 'admin' ? '1 = 1' : 'is_active = 1'}
@@ -107,7 +141,12 @@ const searchEmployees = async (req, res) => {
       ORDER BY is_active DESC, employee_name
     `);
 
-    return res.status(200).json({ rows: result.recordset });
+    const rows = result.recordset;
+    // Nothing found: say WHY, so the user isn't left guessing.
+    const hint = rows.length === 0 && q.length >= 2 && (purpose === 'onbehalf' || purpose === 'traveler')
+      ? await searchMissHint(pool, q, purpose, req.user.userId)
+      : null;
+    return res.status(200).json({ rows, hint });
   } catch (error) {
     console.error('Failed to search employees:', error);
     // Fallback to an empty result list rather than a hard 500 — the

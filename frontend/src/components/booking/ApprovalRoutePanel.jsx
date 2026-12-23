@@ -63,6 +63,7 @@ const WorkflowRoute = ({
 
   const stepNote = (step) => {
     if (step.role === 'HRAdmin') return '';
+    if (step.autoApproved) return ' — approved automatically (self approval)';
     if (step.role === 'SpecificUser' && (step.skipped || step.duplicate)) return ` — ${step.note || 'will be skipped'}`;
     if (step.skipped) return step.note ? ` — ${step.note.replace(/^Skipped — /, '')} (will be skipped)` : ' — not set in Employee Master, will be skipped';
     if (step.duplicate) return ' — same person as the earlier step, approves once';

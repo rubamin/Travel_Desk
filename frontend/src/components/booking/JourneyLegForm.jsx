@@ -5,6 +5,9 @@ import CityPicker from '../common/CityPicker';
 import CountryCityField from '../common/CountryCityField';
 import CarCityField from '../common/CarCityField';
 
+// "Select Car" options on a Car booking (backend CAR_TYPES in requestController.js).
+export const CAR_TYPES = ['Sedan', 'SUV'];
+
 // Car / Train / Domestic Flight: searchable list of every city in India.
 const IndiaCityField = ({ label, name, value, onChange, required }) => (
   <div className="col-md-3">
@@ -73,6 +76,13 @@ const JourneyLegForm = ({ leg, requestType, legIndex, onChange, onRemove, canRem
 
         {requestType === 'Car' && (
           <>
+            <div className="col-md-3">
+              <label className="form-label">Select Car <span className="text-danger">*</span></label>
+              <select className="form-select" name="car_type" value={leg.car_type || ''} onChange={handleChange} required>
+                <option value="">— Select car —</option>
+                {CAR_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
             <div className="col-md-6">
               <label className="form-label">Pickup Address <span className="text-danger">*</span></label>
               <input className="form-control" name="pickup_address" value={leg.pickup_address} onChange={handleChange} required />

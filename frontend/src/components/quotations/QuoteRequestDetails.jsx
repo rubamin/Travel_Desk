@@ -69,16 +69,16 @@ const QuoteRequestDetails = ({ details, service }) => {
     table = (
       <DetailsTable
         label="Car Pickup / Drop"
-        head={['Sr. No', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
-        rows={(details.cars || []).map((c) => [c.number, place(c.city, c.pickupAddress), place(c.city, c.dropAddress), formatDateTime(c.pickup), formatDateTime(c.drop)])}
+        head={['Sr. No', 'Car', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
+        rows={(details.cars || []).map((c) => [c.number, c.carType || '—', place(c.city, c.pickupAddress), place(c.city, c.dropAddress), formatDateTime(c.pickup), formatDateTime(c.drop)])}
       />
     );
   } else if (svc === 'Car') {
     table = (
       <DetailsTable
         label="Car Pickup / Drop"
-        head={['Sr. No', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
-        rows={(details.journeys || []).map((j) => [j.number, place(j.fromCity, j.pickupAddress), place(j.toCity, j.dropAddress), formatDateTime(j.departure), formatDateTime(j.arrival)])}
+        head={['Sr. No', 'Car', 'Pickup', 'Drop', 'Pickup (Date & Time)', 'Drop (Date & Time)']}
+        rows={(details.journeys || []).map((j) => [j.number, j.carType || '—', place(j.fromCity, j.pickupAddress), place(j.toCity, j.dropAddress), formatDateTime(j.departure), formatDateTime(j.arrival)])}
       />
     );
   } else {

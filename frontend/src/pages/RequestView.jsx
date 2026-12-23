@@ -446,6 +446,7 @@ const RequestView = () => {
                     <th>Sr. No</th>
                     <th>From</th>
                     <th>To</th>
+                    {request.trip_mode === 'Car' && <th>Car</th>}
                     {request.trip_mode === 'Car' && <th>Pickup Address</th>}
                     {request.trip_mode === 'Car' && <th>Drop Address</th>}
                     <th>{request.trip_mode === 'Car' ? 'Start (Pickup)' : 'Start (Departure)'}</th>
@@ -459,6 +460,7 @@ const RequestView = () => {
                       <td>{leg.leg_number}</td>
                       <td>{leg.from_city}</td>
                       <td>{leg.to_city}</td>
+                      {request.trip_mode === 'Car' && <td>{leg.car_type || '—'}</td>}
                       {request.trip_mode === 'Car' && <td>{leg.pickup_address || '—'}</td>}
                       {request.trip_mode === 'Car' && <td>{leg.drop_address || '—'}</td>}
                       <td>{formatDateTime(leg.departure_datetime)}</td>
@@ -480,12 +482,13 @@ const RequestView = () => {
             <div className="table-responsive">
               <table className="table table-sm align-middle mb-0">
                 <thead>
-                  <tr><th>Sr. No</th><th>City</th><th>Pickup Address</th><th>Drop Address</th><th>Start (Pickup)</th><th>End (Drop)</th><th>Remarks</th></tr>
+                  <tr><th>Sr. No</th><th>Car</th><th>City</th><th>Pickup Address</th><th>Drop Address</th><th>Start (Pickup)</th><th>End (Drop)</th><th>Remarks</th></tr>
                 </thead>
                 <tbody>
                   {cars.map((car) => (
                     <tr key={car.car_id}>
                       <td>{car.car_number}</td>
+                      <td>{car.car_type || '—'}</td>
                       <td>{car.city || '—'}</td>
                       <td>{car.pickup_address}</td>
                       <td>{car.drop_address}</td>

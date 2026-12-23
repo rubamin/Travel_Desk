@@ -11,6 +11,7 @@ const ORG_FILTER_COLUMNS = {
   company_code: 'company_code',
   company_name: 'company_name',
   profit_center: 'profit_center',
+  profit_center_name: 'profit_center_name',
   plant_location: 'plant_location',
   department: 'department',
   business_unit: 'business_unit',
@@ -28,7 +29,7 @@ const listOrgs = async (req, res) => {
     const countFilters = columnFilterSql(countRequest, req.query, ORG_FILTER_COLUMNS);
     const countResult = await countRequest.query(`
       SELECT COUNT(*) AS totalCount FROM tbl_organization
-      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${countFilters}
+      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR profit_center_name LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${countFilters}
     `);
     // Footer "filtered from N total": only counted when a search / column filter is set.
     const unfilteredCount = hasListFilters(req.query, ORG_FILTER_COLUMNS, ['search'])
@@ -41,9 +42,9 @@ const listOrgs = async (req, res) => {
     listRequest.input('pageSize', sql.Int, pageSize);
     const listFilters = columnFilterSql(listRequest, req.query, ORG_FILTER_COLUMNS);
     const listResult = await listRequest.query(`
-      SELECT id, company_code, company_name, profit_center, plant_location, department, business_unit, division
+      SELECT id, company_code, company_name, profit_center, profit_center_name, plant_location, department, business_unit, division
       FROM tbl_organization
-      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${listFilters}
+      WHERE (@searchLike = '%%' OR company_code LIKE @searchLike OR company_name LIKE @searchLike OR profit_center LIKE @searchLike OR profit_center_name LIKE @searchLike OR department LIKE @searchLike OR plant_location LIKE @searchLike)${listFilters}
       ORDER BY id
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     `);
@@ -56,6 +57,23 @@ const listOrgs = async (req, res) => {
     return res.status(500).json({ message: 'Server error while listing organizations.' });
   }
 };
+
+/** Profit Center Name as typed (null when blank). */
+const cleanPcName = (value) => {
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
+  return text ? text.slice(0, 150) : null;
+};
+
+// One name per profit center: a name typed on one Org Master row is copied
+// to every row of that profit center; a row saved without a name keeps the
+// name the profit center already has.
+const SYNC_PC_NAME_SQL = `
+  IF @profit_center_name IS NOT NULL
+    UPDATE tbl_organization SET profit_center_name = @profit_center_name
+    WHERE LTRIM(RTRIM(profit_center)) = @profit_center AND ISNULL(profit_center_name, '') <> @profit_center_name;
+`;
+const EXISTING_PC_NAME_SQL = `COALESCE(@profit_center_name,
+  (SELECT MAX(o2.profit_center_name) FROM tbl_organization o2 WHERE LTRIM(RTRIM(o2.profit_center)) = @profit_center))`;
 
 function validateOrgPayload(body) {
   const missing = REQUIRED_FIELDS.filter((f) => !body[f]);
@@ -79,11 +97,13 @@ const createOrg = async (req, res) => {
     request.input('department', sql.NVarChar, department);
     request.input('business_unit', sql.NVarChar, business_unit);
     request.input('division', sql.NVarChar, division || null);
+    request.input('profit_center_name', sql.NVarChar, cleanPcName(req.body.profit_center_name));
 
     const result = await request.query(`
-      INSERT INTO tbl_organization (company_code, company_name, profit_center, plant_location, department, business_unit, division)
+      INSERT INTO tbl_organization (company_code, company_name, profit_center, profit_center_name, plant_location, department, business_unit, division)
       OUTPUT INSERTED.id
-      VALUES (@company_code, @company_name, @profit_center, @plant_location, @department, @business_unit, @division)
+      VALUES (@company_code, @company_name, @profit_center, ${EXISTING_PC_NAME_SQL}, @plant_location, @department, @business_unit, @division);
+      ${SYNC_PC_NAME_SQL}
     `);
 
     return res.status(201).json({ message: 'Organization created.', id: result.recordset[0].id });
@@ -112,13 +132,16 @@ const updateOrg = async (req, res) => {
     request.input('department', sql.NVarChar, department);
     request.input('business_unit', sql.NVarChar, business_unit);
     request.input('division', sql.NVarChar, division || null);
+    request.input('profit_center_name', sql.NVarChar, cleanPcName(req.body.profit_center_name));
 
     const result = await request.query(`
       UPDATE tbl_organization
       SET company_code = @company_code, company_name = @company_name, profit_center = @profit_center,
+          profit_center_name = ${EXISTING_PC_NAME_SQL},
           plant_location = @plant_location, department = @department, business_unit = @business_unit, division = @division
       OUTPUT INSERTED.id
-      WHERE id = @id
+      WHERE id = @id;
+      ${SYNC_PC_NAME_SQL}
     `);
 
     if (result.recordset.length === 0) return res.status(404).json({ message: 'Organization not found.' });
@@ -156,7 +179,8 @@ const deleteOrg = async (req, res) => {
 /**
  * POST /api/admin/org/bulk-upload  (MainAdmin)
  * Columns: Company Code, Company Name, Business Unit, Division,
- * Plant / Location, Department, Profit Center.
+ * Plant / Location, Department, Profit Center, Profit Center Name (optional;
+ * also read from a 'Profit Center Text' column).
  * A row is matched to an existing Org Master row on
  * Company Code + Profit Center + Plant/Location + Department; a match is
  * updated (company name / BU / division), anything else is inserted.
@@ -190,7 +214,8 @@ const bulkUploadOrgs = async (req, res) => {
       division: getCell(row, ['Division', 'Division Text']),
       plant_location: getCell(row, ['PlantLocation', 'Plant / Location', 'Location', 'PA-PSA']),
       department: getCell(row, ['Department', 'Dept']),
-      profit_center: normalizeProfitCenter(getCell(row, ['ProfitCenter', 'Cost Centre', 'Cost Center']))
+      profit_center: normalizeProfitCenter(getCell(row, ['ProfitCenter', 'Cost Centre', 'Cost Center'])),
+      profit_center_name: cleanPcName(getCell(row, ['ProfitCenterName', 'Profit Center Name', 'Profit Center Text', 'ProfitCenterText']))
     };
     const missing = [
       ['company_code', 'Company Code'], ['company_name', 'Company Name'], ['business_unit', 'Business Unit'],
@@ -230,15 +255,17 @@ const bulkUploadOrgs = async (req, res) => {
       // eslint-disable-next-line no-await-in-loop
       const result = await request.query(`
         UPDATE tbl_organization
-        SET company_name = @company_name, business_unit = @business_unit, division = @division
+        SET company_name = @company_name, business_unit = @business_unit, division = @division,
+            profit_center_name = ${EXISTING_PC_NAME_SQL}
         OUTPUT INSERTED.id
         WHERE company_code = @company_code AND LTRIM(RTRIM(profit_center)) = @profit_center
           AND plant_location = @plant_location AND department = @department;
 
         IF @@ROWCOUNT = 0
-          INSERT INTO tbl_organization (company_code, company_name, profit_center, plant_location, department, business_unit, division)
+          INSERT INTO tbl_organization (company_code, company_name, profit_center, profit_center_name, plant_location, department, business_unit, division)
           OUTPUT INSERTED.id
-          VALUES (@company_code, @company_name, @profit_center, @plant_location, @department, @business_unit, @division);
+          VALUES (@company_code, @company_name, @profit_center, ${EXISTING_PC_NAME_SQL}, @plant_location, @department, @business_unit, @division);
+        ${SYNC_PC_NAME_SQL}
       `);
       const updated = (result.recordsets?.[0] || []).length > 0;
       report.push({ row: rowNumber, code: data.profit_center, status: 'success', message: updated ? 'Updated.' : 'Created.' });

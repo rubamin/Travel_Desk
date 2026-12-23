@@ -70,6 +70,7 @@ const HRAdminServiceMapping = () => {
   // false until database/scripts/044 is run: one person per row, no CC / Group.
   const [peopleReady, setPeopleReady] = useState(true);
   const [profitCenters, setProfitCenters] = useState([]);
+  const [pcNames, setPcNames] = useState({});
   const [message, setMessage] = useState('');
   const [conflicts, setConflicts] = useState([]);
   const [showForm, setShowForm] = useState(false);
@@ -97,7 +98,7 @@ const HRAdminServiceMapping = () => {
   useEffect(() => {
     api.get('/admin/hr-admin-mapping/assignable-users').then((res) => setUsers(res.data.rows)).catch(() => {});
     api.get('/admin/hr-admin-mapping/cc-users').then((res) => setCcCandidates(res.data.rows || [])).catch(() => {});
-    api.get('/lookups/profit-centers').then((res) => setProfitCenters(res.data.profitCenters || [])).catch(() => {});
+    api.get('/lookups/profit-centers').then((res) => { setProfitCenters(res.data.profitCenters || []); setPcNames(res.data.names || {}); }).catch(() => {});
   }, []);
 
   const isFinance = form.service_type === FINANCE;
@@ -131,7 +132,7 @@ const HRAdminServiceMapping = () => {
 
   const profitCenterOptions = [
     { value: 'ALL', label: 'ALL (any profit center without its own mapping)' },
-    ...profitCenters.map((pc) => ({ value: pc, label: pc }))
+    ...profitCenters.map((pc) => ({ value: pc, label: pcNames[pc] ? `${pc} - ${pcNames[pc]}` : pc }))
   ].map((o) => (takenBy.has(o.value) ? { ...o, label: `${o.label} — mapped to ${takenBy.get(o.value)}` } : o));
 
   const openAddForm = () => {

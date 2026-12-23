@@ -2,8 +2,9 @@ import React from 'react';
 import { X } from 'lucide-react';
 import DateTimeInput from '../common/DateTimeInput';
 import CityPicker from '../common/CityPicker';
+import { CAR_TYPES } from './JourneyLegForm';
 
-export const emptyCar = () => ({ city: '', pickup_address: '', drop_address: '', pickup_datetime: '', drop_datetime: '', remarks: '' });
+export const emptyCar = () => ({ car_type: '', city: '', pickup_address: '', drop_address: '', pickup_datetime: '', drop_datetime: '', remarks: '' });
 
 /**
  * Next car continues the route: it picks up where the previous car
@@ -13,7 +14,7 @@ export const emptyCar = () => ({ city: '', pickup_address: '', drop_address: '',
 export const nextCar = (list) => {
   const first = list[0] || {};
   const last = list[list.length - 1] || {};
-  return { ...emptyCar(), city: last.city || '', pickup_address: last.drop_address || '', drop_address: first.pickup_address || '' };
+  return { ...emptyCar(), car_type: last.car_type || '', city: last.city || '', pickup_address: last.drop_address || '', drop_address: first.pickup_address || '' };
 };
 
 /**
@@ -39,6 +40,14 @@ const CarsAddOnForm = ({ cars, onChange, showCity = true }) => {
             )}
             <h6 className="fw-semibold mb-3">Car {index + 1}</h6>
             <div className="row g-3">
+              <div className="col-md-4">
+                <label className="form-label">Select Car <span className="text-danger">*</span></label>
+                <select className="form-select" name="car_type" value={car.car_type || ''} onChange={handleChange} required>
+                  <option value="">— Select car —</option>
+                  {CAR_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div className="w-100 d-none d-md-block" />
               {showCity && (
                 <div className="col-md-4">
                   <label className="form-label">City</label>

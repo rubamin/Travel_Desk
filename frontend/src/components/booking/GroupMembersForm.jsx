@@ -1,6 +1,6 @@
 import React from 'react';
 import { X, UserPlus } from 'lucide-react';
-import EmployeeTypeahead from './EmployeeTypeahead';
+import EmployeeSelect from './EmployeeSelect';
 import { GROUP_MAX_COMPANIONS } from '../../utils/rbac';
 
 /**
@@ -108,10 +108,11 @@ const GroupMembersForm = ({ requesterName, members, onChange }) => {
               ) : (
                 <div className="col-md-8">
                   <label className="form-label">Employee <span className="text-danger">*</span></label>
-                  <EmployeeTypeahead
+                  <EmployeeSelect
                     purpose="traveler"
                     excludeIds={pickedEmployeeIds}
-                    placeholder="Search employee by name, code, or email..."
+                    placeholder="— Select employee —"
+                    emptyText="No employees found in your Employee Master."
                     onSelect={(emp) => updateMember(index, {
                       employee_id: emp.id,
                       employee_code: emp.employee_code,

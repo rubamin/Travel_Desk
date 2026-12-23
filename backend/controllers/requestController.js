@@ -722,7 +722,7 @@ const getRequestById = async (req, res) => {
 
     // Journeys (one row per car for Car bookings), hotels and add-on cars.
     const legsResult = await pool.request().input('id', sql.Int, id).query(`
-      SELECT journey_id, leg_number, from_city, to_city, pickup_address, drop_address,
+      SELECT journey_id, leg_number, from_city, to_city, pickup_address, drop_address, car_type,
              departure_datetime, arrival_datetime, frequent_flyer_number, age_years, booking_name_aadhaar, remarks
       FROM tbl_travel_request_journey WHERE request_id = @id ORDER BY leg_number
     `);
@@ -734,7 +734,7 @@ const getRequestById = async (req, res) => {
         FROM tbl_travel_request_hotel WHERE request_id = @id ORDER BY hotel_number, hotel_id
       `)).recordset;
       cars = (await pool.request().input('id', sql.Int, id).query(`
-        SELECT car_id, car_number, city, pickup_address, drop_address, pickup_datetime, drop_datetime, remarks
+        SELECT car_id, car_number, car_type, city, pickup_address, drop_address, pickup_datetime, drop_datetime, remarks
         FROM tbl_travel_request_cars WHERE request_id = @id ORDER BY car_number
       `)).recordset;
     } catch (lookupError) {
@@ -941,6 +941,9 @@ function bindRequestFields(request, body) {
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 const MAX_HOTELS = 10;
 const MAX_CARS = 10;
+// "Select Car" (Sedan / SUV) on every car: Car booking journeys and extra
+// cars on Train / Flight bookings (database/scripts/048).
+const CAR_TYPES = Object.freeze(['Sedan', 'SUV']);
 const MAX_JOURNEYS = 10;
 
 function toDateOnly(value) {
@@ -1076,6 +1079,9 @@ function validateCars(cars, payload) {
     if (!car.pickup_address || !car.drop_address || !car.pickup_datetime || !car.drop_datetime) {
       return `${label}: pickup address, drop address, pickup (start) and drop (end) date/time are required.`;
     }
+    if (!CAR_TYPES.includes(car.car_type)) {
+      return `${label}: select the car (${CAR_TYPES.join(' / ')}).`;
+    }
     if (String(car.drop_datetime) < String(car.pickup_datetime)) {
       return `${label}: drop (end) cannot be before pickup (start).`;
     }
@@ -1110,6 +1116,9 @@ function validateLeg(leg, requestType, index) {
   if (requestType === 'Car') {
     if (!leg.pickup_address || !leg.drop_address) {
       return `${label}: pickup_address and drop_address are required for Car requests.`;
+    }
+    if (!CAR_TYPES.includes(leg.car_type)) {
+      return `${label}: select the car (${CAR_TYPES.join(' / ')}).`;
     }
   } else {
     if (requestType === 'Flight-Domestic' || requestType === 'Flight-International') {
@@ -1401,6 +1410,7 @@ function bindLeg(request, leg, legNumber) {
   request.input(`leg${legNumber}_to_city`, sql.NVarChar, leg.to_city);
   request.input(`leg${legNumber}_pickup_address`, sql.NVarChar, leg.pickup_address || null);
   request.input(`leg${legNumber}_drop_address`, sql.NVarChar, leg.drop_address || null);
+  request.input(`leg${legNumber}_car_type`, sql.VarChar(20), CAR_TYPES.includes(leg.car_type) ? leg.car_type : null);
   request.input(`leg${legNumber}_departure_datetime`, sql.DateTime, leg.departure_datetime);
   request.input(`leg${legNumber}_arrival_datetime`, sql.DateTime, leg.arrival_datetime || null);
   request.input(`leg${legNumber}_seat_preference`, sql.NVarChar, null);
@@ -1742,13 +1752,13 @@ const createTravelRequest = async (req, res) => {
         // eslint-disable-next-line no-await-in-loop
         await legRequest.query(`
           INSERT INTO tbl_travel_request_journey (
-            request_id, leg_number, from_city, to_city, pickup_address, drop_address,
+            request_id, leg_number, from_city, to_city, pickup_address, drop_address, car_type,
             departure_datetime, arrival_datetime, seat_preference, meal_preference,
             class_preference, frequent_flyer_number, age_years, booking_name_aadhaar, remarks
           )
           VALUES (
             @requestId, @legNumber,
-            @leg${i + 1}_from_city, @leg${i + 1}_to_city, @leg${i + 1}_pickup_address, @leg${i + 1}_drop_address,
+            @leg${i + 1}_from_city, @leg${i + 1}_to_city, @leg${i + 1}_pickup_address, @leg${i + 1}_drop_address, @leg${i + 1}_car_type,
             @leg${i + 1}_departure_datetime, @leg${i + 1}_arrival_datetime, @leg${i + 1}_seat_preference,
             @leg${i + 1}_meal_preference, @leg${i + 1}_class_preference, @leg${i + 1}_frequent_flyer_number,
             @leg${i + 1}_age_years, @leg${i + 1}_booking_name_aadhaar, @leg${i + 1}_remarks
@@ -1817,10 +1827,11 @@ const createTravelRequest = async (req, res) => {
         carRequest.input('pickupDatetime', sql.DateTime, car.pickup_datetime);
         carRequest.input('dropDatetime', sql.DateTime, car.drop_datetime || null);
         carRequest.input('remarks', sql.NVarChar, car.remarks || null);
+        carRequest.input('carType', sql.VarChar(20), CAR_TYPES.includes(car.car_type) ? car.car_type : null);
         // eslint-disable-next-line no-await-in-loop
         await carRequest.query(`
-          INSERT INTO tbl_travel_request_cars (request_id, car_number, city, pickup_address, drop_address, pickup_datetime, drop_datetime, remarks)
-          VALUES (@requestId, @carNumber, @city, @pickupAddress, @dropAddress, @pickupDatetime, @dropDatetime, @remarks)
+          INSERT INTO tbl_travel_request_cars (request_id, car_number, car_type, city, pickup_address, drop_address, pickup_datetime, drop_datetime, remarks)
+          VALUES (@requestId, @carNumber, @carType, @city, @pickupAddress, @dropAddress, @pickupDatetime, @dropDatetime, @remarks)
         `);
       }
 

@@ -2,14 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api, { API_BASE_URL } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import EmployeeTypeahead from '../components/booking/EmployeeTypeahead';
+import EmployeeSelect from '../components/booking/EmployeeSelect';
 import JourneyLegForm from '../components/booking/JourneyLegForm';
 import HotelSubForm, { emptyHotel } from '../components/booking/HotelSubForm';
 import CarsAddOnForm, { emptyCar } from '../components/booking/CarsAddOnForm';
 import FileDropzone from '../components/booking/FileDropzone';
 import ApprovalRoutePanel from '../components/booking/ApprovalRoutePanel';
 import GroupMembersForm, { GroupTravelerDetails, groupTravelerDetailsError, emptyMember, isMemberComplete } from '../components/booking/GroupMembersForm';
-import ProfitCenterSelect from '../components/common/ProfitCenterSelect';
+import ProfitCenterSelect, { profitCenterLabel, useProfitCenterNames } from '../components/common/ProfitCenterSelect';
 import { formatDate, formatTime, toLocalDateTimeValue } from '../utils/dateFormat';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { daysBetween, deriveTripDates } from '../utils/tripDates';
@@ -45,7 +45,7 @@ const aadhaarNameOf = (profile) => profile?.name_as_per_aadhaar || '';
 const ageOf = (profile) => (profile?.age_years === null || profile?.age_years === undefined ? '' : String(profile.age_years));
 
 const emptyLeg = (profile) => ({
-  from_city: '', to_city: '', pickup_address: '', drop_address: '',
+  from_city: '', to_city: '', pickup_address: '', drop_address: '', car_type: '',
   departure_datetime: '', arrival_datetime: '',
   frequent_flyer_number: profile?.frequent_flyer_number || '',
   age_years: ageOf(profile), booking_name_aadhaar: aadhaarNameOf(profile), remarks: ''
@@ -106,7 +106,9 @@ const continueFrom = (legs, profile) => {
     from_city: (returns('to_city', 'from_city') ? last.from_city : last.to_city) || '',
     to_city: first.from_city || '',
     pickup_address: (returns('drop_address', 'pickup_address') ? last.pickup_address : last.drop_address) || '',
-    drop_address: first.pickup_address || ''
+    drop_address: first.pickup_address || '',
+    // Next car: same car type as the previous one (can be changed).
+    car_type: last.car_type || ''
   };
 };
 
@@ -262,6 +264,7 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
     to_city: str(l.to_city),
     pickup_address: str(l.pickup_address),
     drop_address: str(l.drop_address),
+    car_type: str(l.car_type),
     departure_datetime: dt(l.departure_datetime),
     arrival_datetime: dt(l.arrival_datetime),
     frequent_flyer_number: str(l.frequent_flyer_number),
@@ -303,6 +306,7 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
     car_required: Boolean(r.car_required) && cars.length > 0,
     cars: cars.length
       ? cars.map((c) => ({
+        car_type: str(c.car_type),
         city: str(c.city),
         pickup_address: str(c.pickup_address),
         drop_address: str(c.drop_address),
@@ -487,9 +491,11 @@ const BookTravel = ({ editId = null }) => {
       profit_center: value === 'On Behalf Of' ? '' : (selfProfile?.profit_center || prev.profit_center || '')
     }));
     setTargetProfile(null);
+    setEditTargetLabel('');
   };
 
   const handleEmployeeSelect = (employee) => {
+    setEditTargetLabel(`${employee.employee_name} (${employee.employee_code})`);
     setForm((prev) => ({ ...prev, target_employee_id: employee.id }));
     api.get(`/employees/${employee.id}/profile`).then((response) => {
       setTargetProfile(response.data.profile);
@@ -589,6 +595,7 @@ const BookTravel = ({ editId = null }) => {
     const legLabel = (i) => (isCar ? `Car ${i + 1}` : `Journey ${i + 1}`);
     for (let i = 0; i < form.legs.length; i += 1) {
       const leg = form.legs[i];
+      if (isCar && !leg.car_type) return `${legLabel(i)}: select the car (Sedan / SUV).`;
       if (!leg.departure_datetime || !leg.arrival_datetime) {
         return isCar ? `${legLabel(i)}: enter pickup (start) and drop (end) date/time.` : `${legLabel(i)}: enter departure (start) and arrival (end) date/time.`;
       }
@@ -610,6 +617,7 @@ const BookTravel = ({ editId = null }) => {
     if (form.car_required) {
       for (let i = 0; i < form.cars.length; i += 1) {
         const c = form.cars[i];
+        if (!c.car_type) return `Car ${i + 1}: select the car (Sedan / SUV).`;
         if (!c.pickup_address || !c.drop_address || !c.pickup_datetime || !c.drop_datetime) {
           return `Car ${i + 1}: enter pickup address, drop address, pickup (start) and drop (end) date/time.`;
         }
@@ -762,6 +770,7 @@ const BookTravel = ({ editId = null }) => {
   const [editLoading, setEditLoading] = useState(Boolean(editId));
   const [editAadhaarOnFile, setEditAadhaarOnFile] = useState(false);
   const [editTargetLabel, setEditTargetLabel] = useState('');
+  const profitCenterNames = useProfitCenterNames();
   useEffect(() => {
     if (!editId) return undefined;
     let cancelled = false;
@@ -1146,8 +1155,14 @@ const BookTravel = ({ editId = null }) => {
             {form.booking_for === 'On Behalf Of' && (
               <div className="col-12">
                 <label className="form-label">Select Employee <span className="text-danger">*</span></label>
-                <div className="form-text mb-2">Only employees with the role MD or Business Head can be selected as the traveler for an on-behalf booking.</div>
-                <EmployeeTypeahead onSelect={handleEmployeeSelect} placeholder="Search MD / Business Head by name, code, or email..." initialLabel={editTargetLabel} />
+                <div className="form-text mb-2">Only employees with the role CMD / MD or Business Head can be selected as the traveler for an on-behalf booking.</div>
+                <EmployeeSelect
+                  purpose="onbehalf"
+                  onSelect={handleEmployeeSelect}
+                  selectedLabel={form.target_employee_id ? editTargetLabel : ''}
+                  placeholder="— Select CMD / Business Head —"
+                  emptyText="No CMD / Business Head is set up in Employee Master."
+                />
                 {targetProfile && (
                   <div className="row g-3 mt-2">
                     <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={targetProfile.designation} disabled /></div>
@@ -1579,9 +1594,9 @@ const BookTravel = ({ editId = null }) => {
                 )}
                 <li><strong>Trip Dates (calculated):</strong> {tripDates.start ? `${formatDate(tripDates.start)} – ${formatDate(tripDates.end)}` : '—'}</li>
                 <li><strong>Request Type:</strong> {form.request_type}{form.request_type === 'Car' ? ` · ${form.legs.length} car(s)` : ` · ${form.trip_type}`}</li>
-                <li><strong>{form.request_type === 'Car' ? 'Cars' : form.legs.length > 1 ? 'Journeys' : 'Journey'}:</strong> {form.legs.map((l) => `${l.from_city} → ${l.to_city} (${formatDate(l.departure_datetime)} ${formatTime(l.departure_datetime)} – ${formatDate(l.arrival_datetime)} ${formatTime(l.arrival_datetime)})`).join(', ')}</li>
+                <li><strong>{form.request_type === 'Car' ? 'Cars' : form.legs.length > 1 ? 'Journeys' : 'Journey'}:</strong> {form.legs.map((l) => `${form.request_type === 'Car' && l.car_type ? `${l.car_type}: ` : ''}${l.from_city} → ${l.to_city} (${formatDate(l.departure_datetime)} ${formatTime(l.departure_datetime)} – ${formatDate(l.arrival_datetime)} ${formatTime(l.arrival_datetime)})`).join(', ')}</li>
                 {needsCarAddOnOption && form.car_required && (
-                  <li><strong>Cars:</strong> {form.cars.map((c) => `${c.pickup_address || '—'} → ${c.drop_address || '—'} (${formatDate(c.pickup_datetime)} ${formatTime(c.pickup_datetime)} – ${formatDate(c.drop_datetime)} ${formatTime(c.drop_datetime)})`).join('; ')}</li>
+                  <li><strong>Cars:</strong> {form.cars.map((c) => `${c.car_type ? `${c.car_type}: ` : ''}${c.pickup_address || '—'} → ${c.drop_address || '—'} (${formatDate(c.pickup_datetime)} ${formatTime(c.pickup_datetime)} – ${formatDate(c.drop_datetime)} ${formatTime(c.drop_datetime)})`).join('; ')}</li>
                 )}
                 {showHotelOption && (
                   <li>
@@ -1596,7 +1611,7 @@ const BookTravel = ({ editId = null }) => {
                 )}
                 {isInternational && !isGroup && <li><strong>Passport Number:</strong> {form.passport_remarks || '—'}</li>}
                 <li><strong>Aadhaar Copy:</strong> {aadhaarRequired ? (aadhaarFiles[0]?.name || (draftAadhaar ? `${draftAadhaar.original_name || 'Aadhaar'} (saved with draft)` : null) || (savedAadhaar && useSavedAadhaar ? 'Saved document' : editId && editAadhaarOnFile ? 'Already attached' : 'Missing')) : 'Not required for this booking type'}</li>
-                <li><strong>Profit Center:</strong> {form.profit_center || '—'}</li>
+                <li><strong>Profit Center:</strong> {profitCenterLabel(form.profit_center, profitCenterNames) || '—'}</li>
                 {isInternational && form.special_requirement_amount && (
                   <li><strong>Special Requirement Amount:</strong> ₹{Number(form.special_requirement_amount).toLocaleString('en-IN')}</li>
                 )}

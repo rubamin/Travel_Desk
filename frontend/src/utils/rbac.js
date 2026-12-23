@@ -100,6 +100,7 @@ export const WORKFLOW_ROLE_LABELS = Object.freeze({
   BusinessHead: 'Business Head',
   CMD: 'CMD',
   SpecificUser: 'Specific Approver',
+  Self: 'Self Approval',
   MainAdmin: 'Main Admin'
 });
 

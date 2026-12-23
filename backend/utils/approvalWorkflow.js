@@ -91,7 +91,12 @@ const STAGES = Object.freeze(['Approval', 'Deviation']);
 //                inserted right after it (applyOptionsDeviation).
 //   HRAdmin   -> Admin / HR books the tickets (hrBookingStep.js).
 //   CMD       -> the active employee with the CMD role.
-const WORKFLOW_ROLES = Object.freeze(['Manager', 'BusinessHead', 'CMD', 'HROptions', 'HRAdmin', 'SpecificUser']);
+//   Self      -> Self Approval (database/scripts/048): the traveler approves
+//                their own request — recorded as Approved automatically the
+//                moment the step is reached (e.g. the CMD's own trips). Only
+//                in a Special workflow for ONE named employee.
+const WORKFLOW_ROLES = Object.freeze(['Manager', 'BusinessHead', 'CMD', 'HROptions', 'HRAdmin', 'SpecificUser', 'Self']);
+const SELF_ROLE = 'Self';
 const WORKFLOW_ROLE_LABELS = Object.freeze({
   HRAdmin: 'Admin / HR - Booking',
   HROptions: 'Admin / HR - Travel Options',
@@ -99,6 +104,7 @@ const WORKFLOW_ROLE_LABELS = Object.freeze({
   BusinessHead: 'Business Head',
   CMD: 'CMD',
   SpecificUser: 'Specific Approver',
+  Self: 'Self Approval',
   MainAdmin: 'Main Admin'
 });
 // Admin / HR steps (no named approver: resolved from the Admin / HR Mapping).
@@ -213,6 +219,9 @@ function validateWorkflowInput({ approval, deviation, requestTypes }) {
       return !WORKFLOW_ROLES.includes(step.role) || (step.role === 'SpecificUser' && !step.userId);
     });
     if (badRole) return `Unknown approver "${badRole}" in the ${name} workflow.`;
+    if (list.includes(SELF_ROLE)) {
+      return 'Self Approval can only be used in a Special workflow for one specific user (Special workflows > Specific user).';
+    }
   }
   return null;
 }
@@ -552,7 +561,8 @@ async function resolveSteps(pool, ctx, tokens) {
   const steps = tokens.map(parseStep);
   const people = await employeesById(pool, [
     ...specificUserIds(tokens),
-    ...steps.map((s) => (s.role === 'SpecificUser' ? null : approverIdForRole(ctx, s.role)))
+    ...steps.map((s) => (s.role === 'SpecificUser' ? null : approverIdForRole(ctx, s.role))),
+    steps.some((s) => s.role === SELF_ROLE) ? ctx.traveler_id : null
   ]);
   const ownTrip = new Set([...(ctx.traveler_ids || []), ctx.requester_user_id].filter(Boolean));
   const used = new Set();
@@ -561,6 +571,20 @@ async function resolveSteps(pool, ctx, tokens) {
   return steps.map(({ role, userId }) => {
     const step = { role, approverId: null, approverName: null, action: 'Pending', comment: null };
     if (isHrRole(role)) return step;
+
+    if (role === SELF_ROLE) {
+      // Self Approval: the traveler (group: the lead traveler) approves
+      // their own trip — recorded as Approved straight away.
+      const person = people.get(ctx.traveler_id);
+      if (!person) return { ...step, action: 'Skipped', comment: 'Skipped — Self Approval needs an employee traveler.' };
+      return {
+        ...step,
+        approverId: person.id,
+        approverName: person.employee_name,
+        action: 'Approved',
+        comment: `Self approval — ${person.employee_name} (${person.employee_code}) approves their own request.`
+      };
+    }
 
     if (role === 'SpecificUser') {
       const person = people.get(userId);
@@ -1194,6 +1218,7 @@ async function previewWorkflow(pool, {
   const t = travelerResult.recordset[0] || {};
   const ctx = {
     booking_for: bookingFor,
+    traveler_id: travelerUserId || null,
     cmd_id: await activeCmdId(pool),
     reporting_manager_id: t.reporting_manager_id,
     business_head_id: t.business_head_id,
@@ -1223,6 +1248,7 @@ async function previewWorkflow(pool, {
       approverName: s.approverName,
       skipped: skipped && !s.approverId,
       duplicate: skipped && Boolean(s.approverId),
+      autoApproved: s.action === 'Approved',
       note: s.comment
     };
   };

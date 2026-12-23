@@ -15,6 +15,9 @@ export const TYPE_LABELS = {
 const SPECIFIC_USER = 'SpecificUser';
 // Named steps: each goes to its dedicated person (see backend utils/approvalWorkflow.js).
 const ROLE_OPTIONS = ['Manager', 'BusinessHead', 'CMD', 'HROptions', 'HRAdmin', SPECIFIC_USER];
+// Self Approval: the traveler approves their own trip (automatically). Only
+// offered in a Special workflow for one Specific user (allowSelf).
+const SELF = 'Self';
 const MAX_STEPS = 6;
 // A Specific User step is stored as 'User:<employee id>'.
 export const USER_PREFIX = 'User:';
@@ -26,7 +29,7 @@ export const roleText = (role) => WORKFLOW_ROLE_LABELS[role] || role;
  * `label(step)` turns a step into display text; `onPickUser` remembers a
  * picked Specific User's name.
  */
-const StepList = ({ title, help, steps, onChange, endLabel, label, onPickUser, emptyText = 'Add at least one approver.', emptyVariant = 'warning' }) => {
+const StepList = ({ title, help, steps, onChange, endLabel, label, onPickUser, emptyText = 'Add at least one approver.', emptyVariant = 'warning', allowSelf = false }) => {
   const [toAdd, setToAdd] = useState('Manager');
   const [pickedUser, setPickedUser] = useState(null);
   const [pickerKey, setPickerKey] = useState(0);
@@ -101,7 +104,7 @@ const StepList = ({ title, help, steps, onChange, endLabel, label, onPickUser, e
 
         <div className="d-flex gap-2">
           <select className="form-select form-select-sm" value={toAdd} onChange={(e) => setToAdd(e.target.value)} aria-label="Approver to add">
-            {ROLE_OPTIONS.map((r) => <option key={r} value={r}>{roleText(r)}</option>)}
+            {(allowSelf ? [...ROLE_OPTIONS, SELF] : ROLE_OPTIONS).map((r) => <option key={r} value={r}>{roleText(r)}</option>)}
           </select>
           <button
             type="button"
@@ -112,6 +115,11 @@ const StepList = ({ title, help, steps, onChange, endLabel, label, onPickUser, e
             Add step
           </button>
         </div>
+        {toAdd === SELF && (
+          <div className="form-text mt-2">
+            The traveler approves their own request — this step is marked Approved automatically when it is reached.
+          </div>
+        )}
         {toAdd === SPECIFIC_USER && (
           <div className="mt-2">
             <EmployeeTypeahead
