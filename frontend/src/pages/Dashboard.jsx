@@ -25,7 +25,7 @@ const ADMIN_CARDS = [
 const ACTION_ROLES = APPROVER_ROLES;
 // Roles whose Requests page shows more than their own trips.
 const ORG_ROLES = { MainAdmin: 'All Requests (Organisation)', HRAdmin: 'Requests Mapped to Me', BusinessHead: 'Requests I Can See' };
-const MODE_LABELS = { Car: 'Car', Train: 'Train', 'Flight-Domestic': 'Flight (Domestic)', 'Flight-International': 'Flight (International)' };
+const MODE_LABELS = { Car: 'Car', Train: 'Train', 'Flight-Domestic': 'Flight (Domestic)', 'Flight-International': 'Flight (International)', Hotel: 'Hotel' };
 
 const TABS = [
   ['pending', 'Waiting on Me', 'Nothing is waiting on you right now.'],

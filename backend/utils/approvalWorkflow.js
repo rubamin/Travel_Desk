@@ -1253,10 +1253,11 @@ async function previewWorkflow(pool, {
     };
   };
 
-  const type = REQUEST_TYPES.includes(requestType) && requestType !== 'Hotel' ? requestType : 'Car';
+  // A Hotel request has only its hotel(s): the Hotel workflow.
+  const type = REQUEST_TYPES.includes(requestType) ? requestType : 'Car';
   const types = [type];
-  if (hotelRequired) types.push('Hotel');
-  if (carRequired && !types.includes('Car')) types.push('Car');
+  if (hotelRequired && !types.includes('Hotel')) types.push('Hotel');
+  if (carRequired && !types.includes('Car') && type !== 'Hotel') types.push('Car');
 
   const services = [];
   for (const serviceType of types) {

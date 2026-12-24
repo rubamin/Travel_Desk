@@ -134,6 +134,8 @@ const RequestView = () => {
   const isGroup = request.booking_for === 'Group';
   const isTrainTrip = request.trip_mode === 'Train';
   const isFlightTrip = request.trip_mode === 'Flight';
+  // Hotel request: hotel(s) only — no journeys, no trip type.
+  const isHotelTrip = request.trip_mode === 'Hotel';
   const isInternationalTrip = isFlightTrip && request.flight_scope === 'International';
   // The requester's passport number is stored as a "Passport: …" note on
   // the justification (see requestController.createTravelRequest).
@@ -330,9 +332,9 @@ const RequestView = () => {
             <DetailRow label="Requester" value={`${request.requester_name || request.requester_code} (${request.requester_code})`} />
             {request.target_employee_code && <DetailRow label="On Behalf Of" value={`${request.target_employee_name || ''} (${request.target_employee_code})`} />}
             {request.visitor_name && <DetailRow label="Visitor" value={`${request.visitor_name} (${request.visitor_mobile || '—'})`} />}
-            <DetailRow label="Trip Type" value={request.trip_type} />
+            {!isHotelTrip && <DetailRow label="Trip Type" value={request.trip_type} />}
             <DetailRow label="Profit Center" value={request.profit_center} />
-            {seesJourneys && (
+            {seesJourneys && !isHotelTrip && (
               <>
                 <DetailRow label="Departure Date" value={formatDate(request.departure_datetime)} />
                 <DetailRow label="Departure Time" value={formatTime(request.departure_datetime)} />
@@ -341,8 +343,8 @@ const RequestView = () => {
               </>
             )}
             <DetailRow label="Budget Amount" value={request.budget_amount ? `₹${Number(request.budget_amount).toLocaleString('en-IN')}` : '—'} />
-            {seesHotels && <DetailRow label="Hotel Required" value={request.hotel_required ? `Yes${hotels.length > 1 ? ` (${hotels.length} hotels)` : ''}` : 'No'} />}
-            {request.trip_mode !== 'Car' && seesCars && (
+            {seesHotels && !isHotelTrip && <DetailRow label="Hotel Required" value={request.hotel_required ? `Yes${hotels.length > 1 ? ` (${hotels.length} hotels)` : ''}` : 'No'} />}
+            {request.trip_mode !== 'Car' && !isHotelTrip && seesCars && (
               <DetailRow label="Car Required" value={request.car_required ? `Yes (${cars.length} car${cars.length === 1 ? '' : 's'})` : 'No'} />
             )}
             {/* Visa / Advance / Passport / Gift only apply to international travel. */}

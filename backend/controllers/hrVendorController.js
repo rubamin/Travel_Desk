@@ -34,7 +34,7 @@ async function servicesUserMayQuote(user, travelRequest) {
  */
 function quoteServicesFor(travelRequest) {
   const services = [travelRequest.trip_mode];
-  if (travelRequest.hotel_required) services.push('Hotel');
+  if (travelRequest.hotel_required && travelRequest.trip_mode !== 'Hotel') services.push('Hotel');
   if (travelRequest.car_required && travelRequest.trip_mode !== 'Car') services.push('Car');
   return services;
 }

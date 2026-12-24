@@ -505,7 +505,7 @@ const getDashboardSummary = async (req, res) => {
       run('mine', 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
       run('pending', 'COUNT(*) AS c'),
       run(undefined, 'tr.status, COUNT(*) AS c', 'GROUP BY tr.status'),
-      run(undefined, "tr.derived_service_type AS mode, COUNT(*) AS c", "AND tr.status <> 'Draft' GROUP BY tr.derived_service_type"),
+      run(undefined, "COALESCE(tr.derived_service_type, NULLIF(tr.trip_mode, '')) AS mode, COUNT(*) AS c", "AND tr.status <> 'Draft' GROUP BY COALESCE(tr.derived_service_type, NULLIF(tr.trip_mode, ''))"),
       run(undefined, `SUM(CASE WHEN tr.created_at >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1) AND tr.status <> 'Draft' THEN 1 ELSE 0 END) AS this_month,
         SUM(CASE WHEN tr.policy_deviation = 1 AND tr.status NOT IN ('Draft', 'Rejected', 'Closed', 'Settled') THEN 1 ELSE 0 END) AS deviations`),
       run('completed-mine', 'COUNT(*) AS c'),
@@ -1027,13 +1027,17 @@ async function recomputeTripDates(pool, requestId) {
  */
 function validateHotels(hotels, payload) {
   const label = (i) => (hotels.length > 1 ? `Hotel ${i + 1}` : 'Hotel');
-  const multiAllowed = payload.request_type !== 'Car' && ['Round-trip', 'Multi-city'].includes(payload.trip_type);
-  if (hotels.length === 0) return 'Add the hotel check-in and check-out details, or untick Hotel Required.';
+  const hotelOnly = payload.request_type === 'Hotel';
+  const multiAllowed = hotelOnly || (payload.request_type !== 'Car' && ['Round-trip', 'Multi-city'].includes(payload.trip_type));
+  if (hotels.length === 0) {
+    return hotelOnly ? 'Add at least one hotel (city, check-in and check-out).' : 'Add the hotel check-in and check-out details, or untick Hotel Required.';
+  }
   if (hotels.length > 1 && !multiAllowed) return 'More than one hotel can only be added for Round Trip or Multi-city trips.';
   if (hotels.length > MAX_HOTELS) return `At most ${MAX_HOTELS} hotels can be added to one request.`;
 
   for (let i = 0; i < hotels.length; i += 1) {
     const hotel = hotels[i] || {};
+    if (hotelOnly && !String(hotel.city || '').trim()) return `${label(i)}: select the city.`;
     if (!hotel.arrival_datetime || !hotel.departure_datetime) {
       return `${label(i)}: check-in and check-out date/time are required.`;
     }
@@ -1096,8 +1100,38 @@ const REQUEST_TYPE_MAP = {
   Car: { trip_mode: 'Car', flight_scope: null },
   Train: { trip_mode: 'Train', flight_scope: null },
   'Flight-Domestic': { trip_mode: 'Flight', flight_scope: 'Domestic' },
-  'Flight-International': { trip_mode: 'Flight', flight_scope: 'International' }
+  'Flight-International': { trip_mode: 'Flight', flight_scope: 'International' },
+  // Hotel only (no journeys): its hotel(s) follow the Hotel workflow tab.
+  Hotel: { trip_mode: 'Hotel', flight_scope: null }
 };
+
+/**
+ * Hotel-only request: no journeys; the hotels ARE the booking. The
+ * request header's from / to city and start / end come from the hotels
+ * (first check-in city -> last hotel's city), like a journey's would.
+ */
+function normalizeHotelOnlyPayload(payload) {
+  if (payload.request_type !== 'Hotel') return;
+  payload.hotel_required = true;
+  payload.legs = [];
+  payload.car_required = false;
+  payload.cars = [];
+  payload.trip_type = 'One-way';
+}
+
+/** The first "journey" of a request, for the request header columns. */
+function headerLegOf(payload) {
+  if (payload.request_type !== 'Hotel') return payload.legs[0];
+  const hotels = payload.hotels || [];
+  const first = hotels[0] || {};
+  const last = hotels[hotels.length - 1] || first;
+  return {
+    from_city: first.city || '',
+    to_city: last.city || first.city || '',
+    departure_datetime: first.arrival_datetime || null,
+    arrival_datetime: last.departure_datetime || first.departure_datetime || null
+  };
+}
 
 function validateLeg(leg, requestType, index) {
   const label = requestType === 'Car' ? `Car ${index + 1}` : `Journey ${index + 1}`;
@@ -1307,7 +1341,7 @@ function validateBookingPayload(payload, role) {
   // routed by it (see resolveRequestProfitCenter + hrRouting.js).
   if (!profit_center) return 'Select a Profit Center.';
   if (!request_type || !REQUEST_TYPE_MAP[request_type]) {
-    return 'request_type must be Car, Train, Flight-Domestic, or Flight-International.';
+    return 'request_type must be Car, Train, Flight-Domestic, Flight-International or Hotel.';
   }
   // Business Justification is optional.
   // Reason & Purpose of Travel is mandatory on every real submission
@@ -1324,6 +1358,12 @@ function validateBookingPayload(payload, role) {
   // here so the requirement can't be bypassed by calling the API directly.
   if (request_type === 'Flight-International' && !payload.passport_remarks) {
     return 'Passport number is mandatory for international flight bookings.';
+  }
+
+  if (request_type === 'Hotel') {
+    // Hotel only: no journeys, at least one hotel.
+    if (payload.car_required) return 'Car Required is not available on a Hotel booking — book the car as its own Car request.';
+    return validateHotels(payload.hotels || [], payload);
   }
 
   if (!Array.isArray(legs) || legs.length === 0) {
@@ -1476,8 +1516,9 @@ const createTravelRequest = async (req, res) => {
 
   // Older clients send a single `hotel` object — treat it as a list of one.
   if (!Array.isArray(payload.hotels)) payload.hotels = payload.hotel ? [payload.hotel] : [];
+  normalizeHotelOnlyPayload(payload);
   if (!payload.hotel_required) payload.hotels = [];
-  payload.car_required = Boolean(payload.car_required) && payload.request_type !== 'Car';
+  payload.car_required = Boolean(payload.car_required) && payload.request_type !== 'Car' && payload.request_type !== 'Hotel';
   payload.cars = payload.car_required && Array.isArray(payload.cars) ? payload.cars : [];
 
   const validationError = validateBookingPayload(payload, req.user.role);
@@ -1641,7 +1682,7 @@ const createTravelRequest = async (req, res) => {
     const justificationText = (payload.business_justification || '').trim();
     const businessJustification = [justificationText, extraNotes.join('\n')].filter(Boolean).join('\n\n') || null;
 
-    const firstLeg = payload.legs[0];
+    const firstLeg = headerLegOf(payload);
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
 
@@ -1974,8 +2015,10 @@ const saveFormDraft = async (req, res) => {
     const bookingFor = ['Self', 'On Behalf Of', 'Visitor', 'Group'].includes(form.booking_for) ? form.booking_for : 'Self';
     const type = REQUEST_TYPE_MAP[form.request_type] ? form.request_type : 'Car';
     const { trip_mode, flight_scope } = REQUEST_TYPE_MAP[type];
-    const legs = Array.isArray(form.legs) ? form.legs : [];
-    let first = legs[0] || {};
+    const legs = type === 'Hotel' ? [] : (Array.isArray(form.legs) ? form.legs : []);
+    let first = type === 'Hotel'
+      ? headerLegOf({ request_type: 'Hotel', hotels: Array.isArray(form.hotels) ? form.hotels : [] })
+      : (legs[0] || {});
     // The route is kept on the draft only once the first journey / car
     // has a start date & time — until then My Requests shows no cities
     // (a car also starts pre-filled as Vadodara -> Halol, which the user
@@ -1996,8 +2039,9 @@ const saveFormDraft = async (req, res) => {
       dates = deriveTripDates({
         ...form,
         legs,
-        hotels: form.hotel_required && Array.isArray(form.hotels) ? form.hotels : [],
-        cars: form.car_required && Array.isArray(form.cars) ? form.cars : []
+        hotel_required: form.hotel_required || type === 'Hotel',
+        hotels: (form.hotel_required || type === 'Hotel') && Array.isArray(form.hotels) ? form.hotels : [],
+        cars: form.car_required && type !== 'Hotel' && Array.isArray(form.cars) ? form.cars : []
       }) || {};
     } catch (e) { dates = {}; }
 
@@ -2025,8 +2069,8 @@ const saveFormDraft = async (req, res) => {
       .input('trip_start_date', sql.Date, toDateOnly(dates.trip_start_date))
       .input('trip_end_date', sql.Date, toDateOnly(dates.trip_end_date))
       .input('profit_center', sql.VarChar, cutText(form.profit_center, 100))
-      .input('hotel_required', sql.Bit, form.hotel_required ? 1 : 0)
-      .input('car_required', sql.Bit, form.car_required && type !== 'Car' ? 1 : 0)
+      .input('hotel_required', sql.Bit, form.hotel_required || type === 'Hotel' ? 1 : 0)
+      .input('car_required', sql.Bit, form.car_required && type !== 'Car' && type !== 'Hotel' ? 1 : 0)
       .input('remarks', sql.NVarChar, cutText(form.remarks, 500))
       .input('business_justification', sql.NVarChar(sql.MAX), cutText(form.business_justification, 4000))
       .input('travel_purpose', sql.NVarChar(1000), cutText(form.travel_purpose, 1000))

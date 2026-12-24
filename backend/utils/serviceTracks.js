@@ -35,7 +35,7 @@ const SERVICE_LABELS = Object.freeze({
 });
 const serviceLabel = (service) => SERVICE_LABELS[service] || service || '';
 
-/** The request's main service (its journeys): Car / Train / Flight-Domestic / Flight-International. */
+/** The request's main service: Car / Train / Flight-Domestic / Flight-International (its journeys), or Hotel (a hotel-only request). */
 function mainServiceOf(row) {
   if (!row) return null;
   if (row.trip_mode === 'Flight') return row.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic';
@@ -46,7 +46,8 @@ function mainServiceOf(row) {
 function servicesOfRequest(row) {
   const main = mainServiceOf(row);
   const list = main ? [main] : [];
-  if (row.hotel_required) list.push('Hotel');
+  // Hotel request (trip_mode 'Hotel'): the hotel IS the main service.
+  if ((row.hotel_required || row.trip_mode === 'Hotel') && !list.includes('Hotel')) list.push('Hotel');
   if (row.car_required && !list.includes('Car')) list.push('Car');
   return list;
 }

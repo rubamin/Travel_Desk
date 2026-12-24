@@ -60,8 +60,11 @@ const markRequestCompleted = async (req, res) => {
     }
 
     const travelDateCheck = await pool.request().input('id', sql.Int, id).query(`
-      SELECT MAX(COALESCE(arrival_datetime, departure_datetime)) AS last_travel_datetime
-      FROM tbl_travel_request_journey WHERE request_id = @id
+      SELECT MAX(d) AS last_travel_datetime FROM (
+        SELECT COALESCE(arrival_datetime, departure_datetime) AS d FROM tbl_travel_request_journey WHERE request_id = @id
+        UNION ALL
+        SELECT departure_datetime FROM tbl_travel_request_hotel WHERE request_id = @id  -- hotel check-out
+      ) x
     `);
     const lastTravelDatetime = travelDateCheck.recordset[0]?.last_travel_datetime;
 

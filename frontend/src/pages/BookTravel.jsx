@@ -302,7 +302,8 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
     profit_center: str(r.profit_center),
     request_type: requestType,
     trip_type: requestType === 'Car' ? 'One-way' : (r.trip_type || 'One-way'),
-    legs: formLegs.length ? formLegs : [requestType === 'Car' ? emptyCarLeg() : emptyLeg()],
+    // Hotel request: no journeys — the hotels are the booking.
+    legs: requestType === 'Hotel' ? [] : (formLegs.length ? formLegs : [requestType === 'Car' ? emptyCarLeg() : emptyLeg()]),
     car_required: Boolean(r.car_required) && cars.length > 0,
     cars: cars.length
       ? cars.map((c) => ({
@@ -315,7 +316,7 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
         remarks: str(c.remarks)
       }))
       : [emptyCar()],
-    hotel_required: Boolean(r.hotel_required) && hotels.length > 0,
+    hotel_required: requestType === 'Hotel' || (Boolean(r.hotel_required) && hotels.length > 0),
     hotels: hotels.length
       ? hotels.map((h) => ({
         city: str(h.city),
@@ -384,6 +385,9 @@ const BookTravel = ({ editId = null }) => {
   // not for Car bookings or International flights.
   const needsCarAddOnOption = form.request_type === 'Train' || form.request_type === 'Flight-Domestic';
   const showHotelOption = needsCarAddOnOption;
+  // Hotel request type: hotel(s) only, no journeys.
+  const isHotelRequest = form.request_type === 'Hotel';
+  const hotelsIncluded = isHotelRequest || (showHotelOption && form.hotel_required);
 
   // International flight details (passport, visa) are part of step 2 —
   // no extra step any more.
@@ -512,16 +516,19 @@ const BookTravel = ({ editId = null }) => {
     setForm((prev) => ({
       ...prev,
       request_type: value,
-      trip_type: value === 'Car' ? 'One-way' : prev.trip_type,
-      legs: value === 'Car'
+      trip_type: value === 'Car' || value === 'Hotel' ? 'One-way' : prev.trip_type,
+      legs: value === 'Hotel'
+        ? []
+        : value === 'Car'
         ? [emptyCarLeg(travelerProfile)]
-        : prev.trip_type === 'One-way'
+        : prev.trip_type === 'One-way' || prev.request_type === 'Hotel'
           ? [emptyLeg(travelerProfile)]
           : Array.from({ length: prev.legs.length || 1 }, () => emptyLeg(travelerProfile)),
       passport_remarks: value === 'Flight-International' ? (prev.passport_remarks || travelerProfile?.passport_number || '') : prev.passport_remarks,
       // Car add-on and Hotel only for Train / Domestic Flight bookings.
       car_required: value === 'Train' || value === 'Flight-Domestic' ? prev.car_required : false,
-      hotel_required: value === 'Train' || value === 'Flight-Domestic' ? prev.hotel_required : false,
+      hotel_required: value === 'Hotel' ? true : (value === 'Train' || value === 'Flight-Domestic') && prev.request_type !== 'Hotel' ? prev.hotel_required : false,
+      hotels: value === 'Hotel' && !(prev.hotels || []).length ? [emptyHotel()] : prev.hotels,
       // No Special Requirement on Car bookings.
       special_requirement: value === 'Car' ? '' : prev.special_requirement,
       // International flights always require visa + passport info.
@@ -603,10 +610,12 @@ const BookTravel = ({ editId = null }) => {
         return isCar ? `${legLabel(i)}: drop (end) cannot be before pickup (start).` : `${legLabel(i)}: arrival cannot be before departure.`;
       }
     }
-    if (form.hotel_required) {
+    if (isHotelRequest && !(form.hotels || []).length) return 'Add at least one hotel.';
+    if (hotelsIncluded) {
       for (let i = 0; i < form.hotels.length; i += 1) {
         const h = form.hotels[i];
         const label = form.hotels.length > 1 ? `Hotel ${i + 1}` : 'Hotel';
+        if (isHotelRequest && !String(h.city || '').trim()) return `${label}: select the hotel city.`;
         if (!h.arrival_datetime || !h.departure_datetime) return `${label}: enter check-in (start) and check-out (end).`;
         if (h.departure_datetime <= h.arrival_datetime) return `${label}: check-out must be after check-in.`;
         const maxNights = daysBetween(h.arrival_datetime, h.departure_datetime);
@@ -678,7 +687,7 @@ const BookTravel = ({ editId = null }) => {
       // Group: the per-person fields on each journey are the requester's
       // values from the Traveler Details table (everyone else's are on
       // `members`).
-      legs: isGroup
+      legs: isHotelRequest ? [] : isGroup
         ? form.legs.map((leg) => ({
           ...leg,
           age_years: form.request_type === 'Train' ? form.requester_traveler.age_years : '',
@@ -689,8 +698,8 @@ const BookTravel = ({ editId = null }) => {
       // Informational only — the server calculates these itself.
       trip_start_date: tripDates.start || null,
       trip_end_date: tripDates.end || null,
-      hotel_required: showHotelOption && form.hotel_required,
-      hotels: showHotelOption && form.hotel_required ? form.hotels : [],
+      hotel_required: hotelsIncluded,
+      hotels: hotelsIncluded ? form.hotels : [],
       car_required: needsCarAddOnOption && form.car_required,
       cars: needsCarAddOnOption && form.car_required ? form.cars : [],
       budget_amount: form.budget_amount || null,
@@ -1282,6 +1291,7 @@ const BookTravel = ({ editId = null }) => {
                 <option value="Train">Train</option>
                 <option value="Flight-Domestic">Flight (Domestic)</option>
                 <option value="Flight-International">Flight (International)</option>
+                <option value="Hotel">Hotel</option>
               </select>
               {isInternational && (
                 <div className="form-text text-primary fw-semibold">
@@ -1290,7 +1300,7 @@ const BookTravel = ({ editId = null }) => {
               )}
             </div>
 
-            {form.request_type !== 'Car' && (
+            {form.request_type !== 'Car' && !isHotelRequest && (
               <div className="col-md-6">
                 <label className="form-label">Trip Type <span className="text-danger">*</span></label>
                 <select className="form-select" value={form.trip_type} onChange={(e) => handleTripTypeChange(e.target.value)}>
@@ -1303,12 +1313,12 @@ const BookTravel = ({ editId = null }) => {
 
             <div className="col-12">
               <hr />
-              <h6 className="fw-semibold mb-3">Journey Details</h6>
+              <h6 className="fw-semibold mb-3">{isHotelRequest ? 'Hotel Details' : 'Journey Details'}</h6>
             </div>
 
             <div className="col-12">
               <div className="alert alert-light border small py-2 mb-0">
-                Every {showHotelOption ? 'journey, hotel and car' : form.request_type === 'Car' ? 'car' : 'journey'} below has its own <strong>start</strong> and <strong>end</strong> date.
+                Every {isHotelRequest ? 'hotel' : showHotelOption ? 'journey, hotel and car' : form.request_type === 'Car' ? 'car' : 'journey'} below has its own <strong>start</strong> and <strong>end</strong> date.
                 Trip dates are calculated from them:{' '}
                 <strong>{tripDates.start ? `${formatDate(tripDates.start)} – ${formatDate(tripDates.end)}` : 'enter the dates below'}</strong>
               </div>
@@ -1334,13 +1344,26 @@ const BookTravel = ({ editId = null }) => {
                 <button type="button" className="btn btn-outline-secondary btn-sm mb-2" onClick={addLeg}>+ Add Car</button>
               </div>
             )}
-            {form.request_type !== 'Car' && form.trip_type !== 'One-way' && form.legs.length < 10 && (
+            {form.request_type !== 'Car' && !isHotelRequest && form.trip_type !== 'One-way' && form.legs.length < 10 && (
               <div className="col-12">
                 <button type="button" className="btn btn-outline-secondary btn-sm mb-2" onClick={addLeg}>+ Add Journey</button>
               </div>
             )}
 
-            {isGroup && (
+            {/* Hotel only: every hotel (one or more), city mandatory. */}
+            {isHotelRequest && (
+              <div className="col-12">
+                <HotelSubForm
+                  hotels={form.hotels}
+                  onChange={(hotels) => updateField('hotels', hotels)}
+                  allowMultiple
+                  isInternational={false}
+                  employeeId={form.booking_for === 'Visitor' ? null : activeProfile?.id}
+                />
+              </div>
+            )}
+
+            {isGroup && !isHotelRequest && (
               <div className="col-12">
                 <GroupTravelerDetails
                   requestType={form.request_type}
@@ -1593,15 +1616,15 @@ const BookTravel = ({ editId = null }) => {
                   </li>
                 )}
                 <li><strong>Trip Dates (calculated):</strong> {tripDates.start ? `${formatDate(tripDates.start)} – ${formatDate(tripDates.end)}` : '—'}</li>
-                <li><strong>Request Type:</strong> {form.request_type}{form.request_type === 'Car' ? ` · ${form.legs.length} car(s)` : ` · ${form.trip_type}`}</li>
-                <li><strong>{form.request_type === 'Car' ? 'Cars' : form.legs.length > 1 ? 'Journeys' : 'Journey'}:</strong> {form.legs.map((l) => `${form.request_type === 'Car' && l.car_type ? `${l.car_type}: ` : ''}${l.from_city} → ${l.to_city} (${formatDate(l.departure_datetime)} ${formatTime(l.departure_datetime)} – ${formatDate(l.arrival_datetime)} ${formatTime(l.arrival_datetime)})`).join(', ')}</li>
+                <li><strong>Request Type:</strong> {form.request_type}{isHotelRequest ? ` · ${form.hotels.length} hotel(s)` : form.request_type === 'Car' ? ` · ${form.legs.length} car(s)` : ` · ${form.trip_type}`}</li>
+                {!isHotelRequest && <li><strong>{form.request_type === 'Car' ? 'Cars' : form.legs.length > 1 ? 'Journeys' : 'Journey'}:</strong> {form.legs.map((l) => `${form.request_type === 'Car' && l.car_type ? `${l.car_type}: ` : ''}${l.from_city} → ${l.to_city} (${formatDate(l.departure_datetime)} ${formatTime(l.departure_datetime)} – ${formatDate(l.arrival_datetime)} ${formatTime(l.arrival_datetime)})`).join(', ')}</li>}
                 {needsCarAddOnOption && form.car_required && (
                   <li><strong>Cars:</strong> {form.cars.map((c) => `${c.car_type ? `${c.car_type}: ` : ''}${c.pickup_address || '—'} → ${c.drop_address || '—'} (${formatDate(c.pickup_datetime)} ${formatTime(c.pickup_datetime)} – ${formatDate(c.drop_datetime)} ${formatTime(c.drop_datetime)})`).join('; ')}</li>
                 )}
-                {showHotelOption && (
+                {(showHotelOption || isHotelRequest) && (
                   <li>
                     <strong>Hotel:</strong>{' '}
-                    {form.hotel_required
+                    {hotelsIncluded
                       ? form.hotels.map((h) => `${h.city || 'Hotel'} ${formatDate(h.arrival_datetime)} – ${formatDate(h.departure_datetime)} (${h.stay_nights || 0}N/${h.stay_days || 0}D)`).join('; ')
                       : 'Not required'}
                   </li>

@@ -50,7 +50,7 @@ async function loadQuoteRequestDetails(pool, requestId, service) {
   let journeys = [];
   let hotels = [];
   let cars = [];
-  if (svc === tr.trip_mode) {
+  if (svc === tr.trip_mode && svc !== 'Hotel') {
     const legs = await pool.request().input('requestId', sql.Int, requestId).query(`
       SELECT leg_number, from_city, to_city, pickup_address, drop_address, car_type, departure_datetime, arrival_datetime
       FROM tbl_travel_request_journey WHERE request_id = @requestId ORDER BY leg_number
