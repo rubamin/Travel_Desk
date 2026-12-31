@@ -12,7 +12,7 @@ const { pickHighestGrade } = require('../utils/gradePolicy');
 const { validateAttachmentFiles, writeAttachmentFilesToDisk, insertAttachmentRows } = require('../utils/attachments');
 const { getSavedDocumentForAttach } = require('../utils/savedDocuments');
 const { findProfitCenter, notInOrgMasterMessage } = require('../utils/orgLookup');
-const { startApprovalWorkflow, roleLabel, resolveGroupApprovers } = require('../utils/approvalWorkflow');
+const { startApprovalWorkflow, REQUEST_TYPES, roleLabel, resolveGroupApprovers } = require('../utils/approvalWorkflow');
 const { financeMatchSql } = require('../utils/financeAccess');
 const {
   getHandledServices, handles, journeyServiceOf, HR_ADMIN_MATCH_EXISTS, HR_SCOPE_COLUMNS, maskRowsForHr,
@@ -20,6 +20,9 @@ const {
 } = require('../utils/hrAccess');
 const { loadTracks, serviceLabel, coveredServicesSync, mainServiceOf } = require('../utils/serviceTracks');
 const { describeHistoryEntry } = require('../utils/historyFormat');
+const {
+  canEditWholeRequest, loadParentForAddition, applyParentTravelers, listAddedRequests
+} = require('../utils/requestEdit');
 
 // A CTE that derives the ServiceType a request implies (Car/Train/
 // Flight-Domestic/Flight-International) from trip_mode + flight_scope,
@@ -780,8 +783,34 @@ const getRequestById = async (req, res) => {
     // One workflow per service (database/scripts/047): where each stands.
     const tracks = await describeTracks(pool, travelRequest, approvalLogResult.recordset, req.user, hrScope);
 
+    // Edit: the whole request until the first approval; after that only
+    // travel can be added to it (utils/requestEdit.js).
+    const isRequester = travelRequest.requester_code === req.user.employeeId;
+    const canEdit = isRequester && !isFormDraft
+      && await canEditWholeRequest(() => pool.request(), Number(id), travelRequest.status);
+    const addedRequests = [];
+    for (const added of await listAddedRequests(pool, Number(id), STATUS_DISPLAY_SQL)) {
+      const visible = added.requester_code === req.user.employeeId
+        // eslint-disable-next-line no-await-in-loop
+        || (added.status !== 'Draft' && await canUserViewRequest(pool, req.user, added));
+      if (visible) {
+        addedRequests.push({
+          request_id: added.request_id,
+          trip_mode: added.trip_mode,
+          flight_scope: added.flight_scope,
+          from_city: added.from_city,
+          to_city: added.to_city,
+          trip_start_date: added.trip_start_date,
+          trip_end_date: added.trip_end_date,
+          status: added.status,
+          status_display: added.status_display
+        });
+      }
+    }
+
     return res.status(200).json({
       request: travelRequest,
+      addedRequests,
       tracks,
       isFormDraft,
       aadhaarOnFile,
@@ -792,7 +821,8 @@ const getRequestById = async (req, res) => {
       hrScope,
       approvalLog: approvalLogResult.recordset,
       budgetCheck,
-      canEdit: !isFormDraft && isEditableStatus(travelRequest.status) && travelRequest.requester_code === req.user.employeeId,
+      canEdit,
+      canAddTravel: isRequester && !canEdit && !isEditableStatus(travelRequest.status) && travelRequest.parent_request_id !== undefined,
       canContinueDraft: isFormDraft && travelRequest.requester_code === req.user.employeeId,
       canDelete: isEditableStatus(travelRequest.status) && travelRequest.requester_code === req.user.employeeId,
       canSubmit: !isFormDraft && travelRequest.status === 'Draft' && travelRequest.requester_code === req.user.employeeId
@@ -1514,6 +1544,23 @@ const createTravelRequest = async (req, res) => {
     return res.status(401).json({ message: 'Authenticated user has no linked employee record.' });
   }
 
+  // Travel added to an already approved request: a new request of its own,
+  // for the same traveler(s), linked to the original one.
+  let addToRootId = null;
+  if (payload.add_to_id && !payload.edit_id) {
+    try {
+      const pool = await connectDB();
+      const found = await loadParentForAddition(pool, Number(payload.add_to_id) || 0, requester_code);
+      if (found.error) return res.status(found.error.status).json({ message: found.error.message });
+      const travelerError = await applyParentTravelers(pool, payload, found.parent);
+      if (travelerError) return res.status(400).json({ message: travelerError });
+      addToRootId = found.rootId;
+    } catch (error) {
+      console.error('Failed to load the request travel is added to:', error);
+      return res.status(500).json({ message: 'Server error while adding travel to the request.' });
+    }
+  }
+
   // Older clients send a single `hotel` object — treat it as a list of one.
   if (!Array.isArray(payload.hotels)) payload.hotels = payload.hotel ? [payload.hotel] : [];
   normalizeHotelOnlyPayload(payload);
@@ -1540,15 +1587,17 @@ const createTravelRequest = async (req, res) => {
       const owned = await loadOwnedFormDraft(pool, draftId, requester_code);
       if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
     }
-    // Edit (Draft / Needs More Info) from the Book Travel form: the same
+    // Edit (until the first approval) from the Book Travel form: the same
     // request (same ID) is replaced with what was submitted and goes into
     // the approval workflow again from step 1.
     const editId = draftId ? null : (Number(payload.edit_id) || null);
     let editedFrom = null;
+    let editedWasInternational = false;
     if (editId) {
-      const owned = await loadOwnedEditableRequest(pool, editId, requester_code);
+      const owned = await loadOwnedEditableRequest(pool, editId, requester_code, { untilFirstApproval: true });
       if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
       editedFrom = owned.travelRequest.status;
+      editedWasInternational = owned.travelRequest.flight_scope === 'International';
       payload.isDraft = false;
     }
     const fillId = draftId || editId;
@@ -1634,12 +1683,12 @@ const createTravelRequest = async (req, res) => {
         .query("SELECT COUNT(*) AS c FROM tbl_attachments WHERE request_id = @id AND file_type = 'Aadhaar'")).recordset[0]?.c > 0;
     }
     // International flight: a passport copy is mandatory on submission
-    // (an edited request already carries the one sent the first time).
+    // (a request that already was international carries the one sent then).
     // A draft may already carry the passport copy (saved with the draft).
     const draftHasPassport = draftId && passportFiles.length === 0
       ? (await listDraftFiles(pool, draftId)).some((f) => f.kind === 'passport')
       : false;
-    if (payload.request_type === 'Flight-International' && !payload.isDraft && !editId && passportFiles.length === 0 && !draftHasPassport) {
+    if (payload.request_type === 'Flight-International' && !payload.isDraft && !editedWasInternational && passportFiles.length === 0 && !draftHasPassport) {
       return res.status(400).json({ message: 'Passport Copy is mandatory for international flight bookings — attach it.' });
     }
     if (aadhaarRequired && !payload.isDraft && !aadhaarFile && !savedAadhaar && !aadhaarOnFile) {
@@ -1687,6 +1736,19 @@ const createTravelRequest = async (req, res) => {
     await transaction.begin();
 
     try {
+      // Checked again, now locked: an approver may have decided while the
+      // requester was still typing.
+      if (editId) {
+        const now = (await new sql.Request(transaction).input('id', sql.Int, editId)
+          .query('SELECT status FROM tbl_travel_requests WITH (UPDLOCK, HOLDLOCK) WHERE request_id = @id')).recordset[0];
+        if (!now || !(await canEditWholeRequest(() => new sql.Request(transaction), editId, now.status, { lock: true }))) {
+          const locked = new Error(EDIT_LOCKED_MESSAGE);
+          locked.statusCode = 409;
+          throw locked;
+        }
+        editedFrom = now.status;
+      }
+
       const insertRequest = new sql.Request(transaction);
       insertRequest.input('booking_for', sql.NVarChar, payload.booking_for);
       insertRequest.input('requester_code', sql.NVarChar, requester_code);
@@ -1753,7 +1815,7 @@ const createTravelRequest = async (req, res) => {
             special_requirement = @special_requirement, special_requirement_amount = @special_requirement_amount, status = @status,
             trip_start_date = @trip_start_date, trip_end_date = @trip_end_date, car_required = @car_required,
             draft_form = NULL
-          WHERE request_id = @draftId AND status IN ('Draft', 'Needs More Info')
+          WHERE request_id = @draftId AND status IN ('Draft', 'Needs More Info'${editId ? ", 'Pending Manager', 'Pending HR'" : ''})
         `);
         requestId = fillId;
       } else {
@@ -1781,6 +1843,11 @@ const createTravelRequest = async (req, res) => {
           )
         `);
         requestId = insertResult.recordset[0].request_id;
+      }
+
+      if (addToRootId) {
+        await new sql.Request(transaction).input('id', sql.Int, requestId).input('parentId', sql.Int, addToRootId)
+          .query('UPDATE tbl_travel_requests SET parent_request_id = @parentId WHERE request_id = @id');
       }
 
       // Journey legs.
@@ -1921,9 +1988,21 @@ const createTravelRequest = async (req, res) => {
         newValue: `status=${initialStatus}`
       });
 
+      if (addToRootId && !isDraft) {
+        await writeAuditLog({
+          requestId: addToRootId,
+          userId: req.user.userId,
+          action: 'TravelAdded',
+          newValue: `${serviceLabel(payload.request_type)} — request #${requestId}`
+        });
+      }
+
       let firstStep = null;
       if (!isDraft) {
-        firstStep = await startWorkflowSafely(pool, requestId);
+        // Edited before anyone approved: every service starts again (what
+        // the approvers were asked to approve has changed).
+        const restartAll = editId && !isEditableStatus(editedFrom);
+        firstStep = await startWorkflowSafely(pool, requestId, restartAll ? { services: REQUEST_TYPES } : {});
       }
 
       return res.status(201).json({
@@ -1931,6 +2010,8 @@ const createTravelRequest = async (req, res) => {
           ? 'Saved as draft.'
           : editId
             ? 'Travel request updated and submitted for approval again.'
+          : addToRootId
+            ? `Travel added to request #${addToRootId}. It goes through its own approval.${policyDeviation ? ' It is outside your travel policy, so it follows the policy deviation approval set for this request type.' : ''}`
           : policyDeviation
             ? 'Travel request submitted successfully. It is outside your travel policy, so it follows the policy deviation approval set for this request type.'
             : 'Travel request submitted successfully.',
@@ -1945,6 +2026,7 @@ const createTravelRequest = async (req, res) => {
       throw transactionError;
     }
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
     console.error('Travel request creation failed:', error);
     return res.status(500).json({ message: error.message || 'Server error while creating travel request.' });
   }
@@ -1956,9 +2038,9 @@ const createTravelRequest = async (req, res) => {
  * here is logged rather than failing the submission — it then simply
  * stays with the approver_user_id it was created with.
  */
-async function startWorkflowSafely(pool, requestId) {
+async function startWorkflowSafely(pool, requestId, options = {}) {
   try {
-    return await startApprovalWorkflow(pool, Number(requestId));
+    return await startApprovalWorkflow(pool, Number(requestId), options);
   } catch (error) {
     console.error(`Failed to start the approval workflow for request #${requestId}:`, error);
     return null;
@@ -2243,10 +2325,16 @@ const getFormDraft = async (req, res) => {
   }
 };
 
-async function loadOwnedEditableRequest(pool, id, employeeId) {
+const EDIT_LOCKED_MESSAGE = 'This request has already been approved (or is being booked), so its details can no longer be changed. Open Edit again to add new travel to it.';
+
+/**
+ * Draft / Needs More Info only; `untilFirstApproval` (Book Travel edit)
+ * also allows a submitted request nobody has decided on yet.
+ */
+async function loadOwnedEditableRequest(pool, id, employeeId, { untilFirstApproval = false } = {}) {
   const request = pool.request();
   request.input('id', sql.Int, id);
-  const result = await request.query('SELECT request_id, requester_code, status FROM tbl_travel_requests WHERE request_id = @id');
+  const result = await request.query('SELECT request_id, requester_code, status, flight_scope FROM tbl_travel_requests WHERE request_id = @id');
 
   if (result.recordset.length === 0) {
     return { error: { status: 404, message: 'Travel request not found.' } };
@@ -2258,7 +2346,11 @@ async function loadOwnedEditableRequest(pool, id, employeeId) {
     return { error: { status: 403, message: 'Only the creator of this request may modify it.' } };
   }
 
-  if (!isEditableStatus(travelRequest.status)) {
+  if (untilFirstApproval) {
+    if (!(await canEditWholeRequest(() => pool.request(), Number(id), travelRequest.status))) {
+      return { error: { status: 409, message: EDIT_LOCKED_MESSAGE } };
+    }
+  } else if (!isEditableStatus(travelRequest.status)) {
     return { error: { status: 409, message: `This request cannot be edited or deleted while in "${travelRequest.status}" status.` } };
   }
 
@@ -2394,6 +2486,9 @@ const deleteTravelRequest = async (req, res) => {
         DELETE FROM tbl_travel_request_hotel WHERE request_id = @id;
         DELETE FROM tbl_travel_request_cars WHERE request_id = @id;
         DELETE FROM tbl_travel_request_members WHERE request_id = @id;
+        -- Travel added to it later stays, as requests of their own (049).
+        IF COL_LENGTH('tbl_travel_requests', 'parent_request_id') IS NOT NULL
+          EXEC sp_executesql N'UPDATE tbl_travel_requests SET parent_request_id = NULL WHERE parent_request_id = @p', N'@p INT', @p = @id;
         DELETE FROM tbl_travel_requests WHERE request_id = @id;
       `);
       await writeAuditLog({
@@ -2481,6 +2576,10 @@ const submitTravelRequest = async (req, res) => {
 
 module.exports = {
   canUserViewRequest,
+  // The request list's SQL, shared with the dashboard reports (dashboardReportController.js).
+  requestListSql: {
+    TRAVEL_REQUEST_CTE, BASE_SELECT, SEARCH_CLAUSE, STATUS_CLAUSE, REQUEST_FILTER_COLUMNS, bindCommonParams
+  },
   listRequests,
   getRequestById,
   getRequestHistory,

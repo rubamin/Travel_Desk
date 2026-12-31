@@ -27,7 +27,7 @@ database/
   00_run_all.sql   runs schema/ and seed/ in order
   schema/          one CREATE TABLE file per table
   seed/            sample data
-  scripts/         numbered migrations (002 - 031)
+  scripts/         numbered migrations (002 - 049)
 ```
 
 ## 1. Requirements
@@ -79,7 +79,7 @@ sqlcmd -S <server> -i 00_run_all.sql
 ```
 
 Then run **every** file in `database/scripts/` in number order
-(`002` up to `031`). Every script checks before it changes anything, so it
+(`002` up to `049`). Every script checks before it changes anything, so it
 is safe to run it again.
 
 **Skip `024_reset_data_keep_policies_and_admin.sql`.** It deletes all data

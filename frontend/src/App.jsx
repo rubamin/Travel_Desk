@@ -42,7 +42,10 @@ import TravelPolicy from './pages/admin/TravelPolicy';
 import ApprovalWorkflow from './pages/admin/ApprovalWorkflow';
 import EmailTemplates from './pages/admin/EmailTemplates';
 import DataTools from './pages/admin/DataTools';
-import { REQUEST_ROLES } from './utils/rbac';
+import RequestReport from './pages/reports/RequestReport';
+import UsersReport from './pages/reports/UsersReport';
+import VendorReport from './pages/reports/VendorReport';
+import { APPROVER_ROLES, REQUEST_ROLES } from './utils/rbac';
 
 // Optional local-only UAT kit (frontend/src/uat is gitignored). When the
 // folder is missing (other machines / production) this is null and the
@@ -332,6 +335,48 @@ const App = () => {
                 <ProtectedRoute allow={['HRAdmin', 'MainAdmin']}>
                   <AppLayout>
                     <AdminRouting />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Reports opened from the dashboard cards */}
+            <Route
+              path="/reports/users"
+              element={
+                <ProtectedRoute allow={APPROVER_ROLES}>
+                  <AppLayout>
+                    <UsersReport />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/reports/users/:code"
+              element={
+                <ProtectedRoute allow={APPROVER_ROLES}>
+                  <AppLayout>
+                    <RequestReport />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/reports/vendors"
+              element={
+                <ProtectedRoute allow={['HRAdmin', 'MainAdmin']}>
+                  <AppLayout>
+                    <VendorReport />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/reports/requests/:card"
+              element={
+                <ProtectedRoute>
+                  <AppLayout>
+                    <RequestReport />
                   </AppLayout>
                 </ProtectedRoute>
               }

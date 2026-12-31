@@ -15,6 +15,7 @@ import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { daysBetween, deriveTripDates } from '../utils/tripDates';
 import { CAR_DEFAULT_FROM, CAR_DEFAULT_TO } from '../utils/carCities';
 import { viewFile, requestFileUrl } from '../utils/fileAccess';
+import LockedTravelSummary from '../components/booking/LockedTravelSummary';
 
 /**
  * STEP STRUCTURE (redesigned — was a flat 5 steps for every booking type):
@@ -61,9 +62,11 @@ const emptyCarLeg = (profile) => ({ ...emptyLeg(profile), from_city: CAR_DEFAULT
 const hasUserInput = (form, step) => {
   if (!form) return false;
   if (step > 1) return true;
-  if (form.request_type !== 'Car' || form.booking_for !== 'Self') return true;
-  if ((form.members || []).length > 0) return true;
-  const text = ['remarks', 'travel_purpose', 'business_justification', 'budget_amount', 'visitor_name', 'visitor_mobile'];
+  if (form.request_type !== 'Car') return true;
+  // Added travel starts with the original request's traveler and purpose.
+  const adding = Boolean(form.add_to_id);
+  if (!adding && (form.booking_for !== 'Self' || (form.members || []).length > 0)) return true;
+  const text = ['business_justification', 'budget_amount', ...(adding ? [] : ['remarks', 'travel_purpose', 'visitor_name', 'visitor_mobile'])];
   if (text.some((k) => String(form[k] ?? '').trim())) return true;
   const flags = ['hotel_required', 'car_required', 'visa_required', 'advance_required', 'passport_required', 'gift_required'];
   if (flags.some((k) => Boolean(form[k]))) return true;
@@ -240,7 +243,7 @@ function splitJustification(text) {
 const str = (v) => (v === null || v === undefined ? '' : String(v));
 const dt = (v) => (v ? toLocalDateTimeValue(v) : '');
 
-/** GET /requests/:id reply -> the Book Travel form (edit a Draft / Needs More Info request). */
+/** GET /requests/:id reply -> the Book Travel form (edit a request before its first approval). */
 function formFromRequest({ request: r, legs = [], hotels = [], cars = [], members = [] }) {
   const requestType = r.trip_mode === 'Flight'
     ? (r.flight_scope === 'International' ? 'Flight-International' : 'Flight-Domestic')
@@ -346,16 +349,45 @@ function formFromRequest({ request: r, legs = [], hotels = [], cars = [], member
 }
 
 /**
- * `editId` (from /travel-request/:id/edit — TravelRequestForm.jsx): edit
- * that Draft / Needs More Info request in this same form. Nothing is
- * auto-saved as a draft meanwhile; Submit replaces the same request.
+ * Starting form for travel added to an already approved request: the same
+ * traveler(s), profit center and purpose; the travel itself is new.
  */
-const BookTravel = ({ editId = null }) => {
+function additionForm(data) {
+  const from = formFromRequest(data);
+  return {
+    ...initialFormState,
+    add_to_id: data.request.request_id,
+    booking_for: from.booking_for,
+    target_employee_id: from.target_employee_id,
+    visitor_name: from.visitor_name,
+    visitor_mobile: from.visitor_mobile,
+    remarks: from.remarks,
+    members: from.members,
+    selected_business_head_id: from.selected_business_head_id,
+    requester_traveler: from.requester_traveler,
+    profit_center: from.profit_center,
+    travel_purpose: from.travel_purpose
+  };
+}
+
+/**
+ * Both from /travel-request/:id/edit (TravelRequestForm.jsx):
+ * `editId`: edit that request (no approval yet) in this same form. Nothing
+ *   is auto-saved as a draft meanwhile; Submit replaces the same request.
+ * `addTo` (GET /requests/:id reply): that request is approved and locked —
+ *   the form books NEW travel linked to it (form.add_to_id), like any new
+ *   request: own drafts, own approval.
+ */
+const BookTravel = ({ editId = null, addTo = null }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
 
   const [step, setStep] = useState(1);
   const [form, setForm] = useState(initialFormState);
+  // The approved request this travel is added to (null = a normal booking).
+  const addToId = form.add_to_id || null;
+  // The edited request already was an international flight: it has its passport copy.
+  const [editHasPassport, setEditHasPassport] = useState(false);
   const [selfProfile, setSelfProfile] = useState(null);
   const [targetProfile, setTargetProfile] = useState(null);
   const [aadhaarFiles, setAadhaarFiles] = useState([]);
@@ -399,7 +431,7 @@ const BookTravel = ({ editId = null }) => {
   const internationalError = () => {
     if (!isInternational) return '';
     if (!isGroup && !String(form.passport_remarks || '').trim()) return 'Passport Number is mandatory for international flight bookings.';
-    if (passportFiles.length === 0 && draftPassports.length === 0 && !editId) return 'Passport Copy is mandatory for international flight bookings — attach it.';
+    if (passportFiles.length === 0 && draftPassports.length === 0 && !editHasPassport) return 'Passport Copy is mandatory for international flight bookings — attach it.';
     return '';
   };
 
@@ -719,8 +751,10 @@ const BookTravel = ({ editId = null }) => {
       use_saved_aadhaar: Boolean(aadhaarRequired && savedAadhaar && useSavedAadhaar && aadhaarFiles.length === 0 && !draftAadhaar),
       // Submitting a saved draft fills in that same request (same ID).
       draft_id: editId ? null : (draftId || null),
-      // Edit: replace this same request (Draft / Needs More Info).
+      // Edit: replace this same request (until its first approval).
       edit_id: editId || null,
+      // Travel added to an approved request.
+      add_to_id: editId ? null : addToId,
       isDraft
     };
   };
@@ -746,7 +780,7 @@ const BookTravel = ({ editId = null }) => {
   const readyRef = useRef(false);
   const lastSavedRef = useRef('');
   const latestRef = useRef({});
-  const localKey = user?.userId ? `td_book_draft_${user.userId}` : null;
+  const localKey = user?.userId ? `td_book_draft_${user.userId}${addTo ? `_add_${addTo.request.request_id}` : ''}` : null;
 
   const snapshot = (f, st) => JSON.stringify({ step: st, form: f });
   latestRef.current = { form, step, draftId, localKey, result, submitting, editId, aadhaarFiles, extraFiles, passportFiles };
@@ -792,12 +826,13 @@ const BookTravel = ({ editId = null }) => {
           return;
         }
         if (!res.data.canEdit) {
-          setError('This request can no longer be edited (only Draft or Needs More Info requests can be).');
+          setError('This request has been approved meanwhile, so it can no longer be changed. Open Edit again to add new travel to it.');
           return;
         }
         const r = res.data.request;
         setForm(formFromRequest(res.data));
         setEditAadhaarOnFile(Boolean(res.data.aadhaarOnFile));
+        setEditHasPassport(r.flight_scope === 'International');
         if (r.booking_for === 'On Behalf Of' && r.target_employee_id) {
           setEditTargetLabel(`${r.target_employee_name || ''} (${r.target_employee_code})`);
           api.get(`/employees/${r.target_employee_id}/profile`)
@@ -816,6 +851,13 @@ const BookTravel = ({ editId = null }) => {
   useEffect(() => {
     if (!localKey || editId) return undefined;
     let cancelled = false;
+    const emptyForm = (prev) => (addTo ? additionForm(addTo) : prev);
+    if (addTo?.request.target_employee_id) {
+      setEditTargetLabel(`${addTo.request.target_employee_name || ''} (${addTo.request.target_employee_code})`);
+      api.get(`/employees/${addTo.request.target_employee_id}/profile`)
+        .then((p) => { if (!cancelled) setTargetProfile(p.data.profile); })
+        .catch(() => {});
+    }
     const apply = (saved, id, savedAt, note) => {
       if (cancelled) return;
       setForm({ ...initialFormState, ...saved.form, client_key: saved.form?.client_key || newClientKey() });
@@ -845,13 +887,13 @@ const BookTravel = ({ editId = null }) => {
             if (!cancelled) dirtyRef.current = true; // not on the server yet — save it
           }
         } else {
-          setForm((prev) => ({ ...prev, client_key: prev.client_key || newClientKey() }));
+          setForm((prev) => ({ ...emptyForm(prev), client_key: prev.client_key || newClientKey() }));
         }
       } catch (e) {
         // Draft deleted / submitted meanwhile: start clean.
         try { localStorage.removeItem(localKey); } catch (err) { /* ignore */ }
         if (urlDraft) setError(e.response?.data?.message || 'Could not open that draft.');
-        setForm((prev) => ({ ...prev, client_key: prev.client_key || newClientKey() }));
+        setForm((prev) => ({ ...emptyForm(prev), client_key: prev.client_key || newClientKey() }));
       } finally {
         if (!cancelled) setDraftReady(true);
       }
@@ -1065,7 +1107,12 @@ const BookTravel = ({ editId = null }) => {
         <button className="btn btn-primary" onClick={() => navigate(`/requests/${result.requestId}`)} type="button">
           View Request
         </button>
-        {!editId && (
+        {addToId && (
+          <button className="btn btn-outline-secondary ms-2" onClick={() => navigate(`/requests/${addToId}`)} type="button">
+            Back to Request #{addToId}
+          </button>
+        )}
+        {!editId && !addToId && (
           <button
             className="btn btn-outline-secondary ms-2"
             onClick={() => { setResult(null); startNewBooking(); }}
@@ -1088,6 +1135,15 @@ const BookTravel = ({ editId = null }) => {
         <>
           <h2 className="fw-bold mb-1">Edit Request #{editId}</h2>
           <p className="text-muted mb-4">Change the details below and submit — the request goes for approval again from the first step.</p>
+        </>
+      ) : addToId ? (
+        <>
+          <h2 className="fw-bold mb-1">Edit Request #{addToId} — Add Travel</h2>
+          <p className="text-muted mb-4">
+            This request is already approved or being processed, so its details can&apos;t be changed.
+            Add the travel you forgot below — it is sent for approval like a new request.
+          </p>
+          {addTo && <LockedTravelSummary data={addTo} />}
         </>
       ) : (
         <>
@@ -1112,7 +1168,7 @@ const BookTravel = ({ editId = null }) => {
             {draftNotice}
             {draftFiles.length > 0 && ` ${draftFiles.length} attached file${draftFiles.length === 1 ? ' is' : 's are'} saved with it.`}
           </span>
-          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={startNewBooking}>Start a new booking instead</button>
+          {!addToId && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={startNewBooking}>Start a new booking instead</button>}
           <button type="button" className="btn-close" aria-label="Close" onClick={() => setDraftNotice(null)} />
         </div>
       )}
@@ -1134,6 +1190,7 @@ const BookTravel = ({ editId = null }) => {
                       name="booking_for"
                       id={`bf-${option}`}
                       checked={form.booking_for === option}
+                      disabled={Boolean(addToId)}
                       onChange={() => handleBookingForChange(option)}
                     />
                     <label className="form-check-label" htmlFor={`bf-${option}`}>{option === 'Group' ? 'Group Booking' : option}</label>
@@ -1165,13 +1222,18 @@ const BookTravel = ({ editId = null }) => {
               <div className="col-12">
                 <label className="form-label">Select Employee <span className="text-danger">*</span></label>
                 <div className="form-text mb-2">Only employees with the role CMD / MD or Business Head can be selected as the traveler for an on-behalf booking.</div>
-                <EmployeeSelect
-                  purpose="onbehalf"
-                  onSelect={handleEmployeeSelect}
-                  selectedLabel={form.target_employee_id ? editTargetLabel : ''}
-                  placeholder="— Select CMD / Business Head —"
-                  emptyText="No CMD / Business Head is set up in Employee Master."
-                />
+                {/* Added travel is always for the original request's traveler. */}
+                {addToId ? (
+                  <input className="form-control" value={editTargetLabel || 'Same traveler as the original request'} disabled />
+                ) : (
+                  <EmployeeSelect
+                    purpose="onbehalf"
+                    onSelect={handleEmployeeSelect}
+                    selectedLabel={form.target_employee_id ? editTargetLabel : ''}
+                    placeholder="— Select CMD / Business Head —"
+                    emptyText="No CMD / Business Head is set up in Employee Master."
+                  />
+                )}
                 {targetProfile && (
                   <div className="row g-3 mt-2">
                     <div className="col-md-4"><label className="form-label">Designation</label><input className="form-control" value={targetProfile.designation} disabled /></div>
@@ -1200,11 +1262,13 @@ const BookTravel = ({ editId = null }) => {
                   The approver is decided automatically from everyone travelling — the senior-most Reporting Manager among the travelers (up to the Business Head).
                 </div>
 
-                <GroupMembersForm
-                  requesterName={selfProfile ? `${selfProfile.employee_name} (${selfProfile.employee_code})` : ''}
-                  members={form.members}
-                  onChange={(members) => updateField('members', members)}
-                />
+                <fieldset disabled={Boolean(addToId)}>
+                  <GroupMembersForm
+                    requesterName={selfProfile ? `${selfProfile.employee_name} (${selfProfile.employee_code})` : ''}
+                    members={form.members}
+                    onChange={(members) => updateField('members', members)}
+                  />
+                </fieldset>
 
                 <hr />
 
@@ -1238,11 +1302,11 @@ const BookTravel = ({ editId = null }) => {
                 <div className="row g-3">
                   <div className="col-md-4">
                     <label className="form-label">Visitor Name <span className="text-danger">*</span></label>
-                    <input className="form-control" name="visitor_name" value={form.visitor_name} onChange={handleChange} required />
+                    <input className="form-control" name="visitor_name" value={form.visitor_name} onChange={handleChange} disabled={Boolean(addToId)} required />
                   </div>
                   <div className="col-md-4">
                     <label className="form-label">Mobile Number <span className="text-danger">*</span></label>
-                    <input className="form-control" name="visitor_mobile" value={form.visitor_mobile} onChange={handleChange} placeholder="10 digits" required />
+                    <input className="form-control" name="visitor_mobile" value={form.visitor_mobile} onChange={handleChange} placeholder="10 digits" disabled={Boolean(addToId)} required />
                     {form.visitor_mobile && !/^\d{10}$/.test(form.visitor_mobile) && (
                       <div className="text-danger small">Must be exactly 10 digits.</div>
                     )}
@@ -1495,10 +1559,10 @@ const BookTravel = ({ editId = null }) => {
                           multiple={isGroup}
                           files={passportFiles}
                           onChange={setPassportFiles}
-                          required={!editId && draftPassports.length === 0}
+                          required={!editHasPassport && draftPassports.length === 0}
                         />
                         <DraftFileList files={draftPassports} requestId={draftId} onRemove={removeDraftFile} />
-                        {editId && passportFiles.length === 0 && (
+                        {editHasPassport && passportFiles.length === 0 && (
                           <div className="form-text">Attach a new passport copy only if you want to add / replace it.</div>
                         )}
                       </div>
@@ -1666,7 +1730,7 @@ const BookTravel = ({ editId = null }) => {
               </div>
             ) : (
               <button className="btn btn-primary" type="button" disabled={submitting} onClick={() => handleSubmit(false)}>
-                {submitting ? 'Submitting...' : editId ? 'Save & Resubmit' : 'Submit Request'}
+                {submitting ? 'Submitting...' : editId ? 'Save & Resubmit' : addToId ? 'Add Travel & Submit' : 'Submit Request'}
               </button>
             )}
           </div>

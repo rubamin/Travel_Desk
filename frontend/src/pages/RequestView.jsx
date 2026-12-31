@@ -12,6 +12,7 @@ import RequestFilesPanel from '../components/requests/RequestFilesPanel';
 import BookingDeviationList from '../components/requests/BookingDeviationList';
 import HrBookingStepPanel from '../components/requests/HrBookingStepPanel';
 import TravelOptionsPanel from '../components/requests/TravelOptionsPanel';
+import AddedTravelList from '../components/requests/AddedTravelList';
 import ServiceWorkflowCard from '../components/requests/ServiceWorkflowCard';
 import { WORKFLOW_ROLE_LABELS } from '../utils/rbac';
 import { EXPENSE_MODULE_ENABLED } from '../utils/features';
@@ -123,7 +124,7 @@ const RequestView = () => {
     return <div className="p-4 text-muted">Loading...</div>;
   }
 
-  const { request, approvalLog, budgetCheck, canEdit, canDelete, canSubmit, canContinueDraft } = data;
+  const { request, approvalLog, budgetCheck, canEdit, canAddTravel, canDelete, canSubmit, canContinueDraft } = data;
   // One workflow per service (backend database/scripts/047): Train, Hotel, Car ... each run their own.
   const tracks = data.tracks || [];
   const hasTracks = tracks.length > 0;
@@ -188,6 +189,9 @@ const RequestView = () => {
               ? <>{request.from_city || '—'} → {request.to_city || '—'} · {request.trip_mode}{request.flight_scope ? ` (${request.flight_scope})` : ''}</>
               : <>{hrServices?.join(', ')} for this trip</>}
           </p>
+          {request.parent_request_id && (
+            <p className="small mb-0">Added to request <Link to={`/requests/${request.parent_request_id}`}>#{request.parent_request_id}</Link></p>
+          )}
         </div>
         <div className="d-flex gap-2">
           <Link to={`/requests/${id}/history`} className="btn btn-outline-secondary">Full History</Link>
@@ -222,7 +226,15 @@ const RequestView = () => {
             </Link>
           )}
           {canContinueDraft && <Link to={`/travel-request?draft=${id}`} className="btn btn-primary">Continue Booking</Link>}
-          {canEdit && <Link to={`/travel-request/${id}/edit`} className="btn btn-outline-primary">Edit</Link>}
+          {(canEdit || canAddTravel) && (
+            <Link
+              to={`/travel-request/${id}/edit`}
+              className="btn btn-outline-primary"
+              title={canEdit ? 'Change this request' : 'Approved details are locked — add travel you forgot'}
+            >
+              Edit
+            </Link>
+          )}
           {canDelete && <button className="btn btn-outline-danger" onClick={handleDelete} disabled={busy} type="button">Delete</button>}
         </div>
       </div>
@@ -250,6 +262,8 @@ const RequestView = () => {
             : '.'}
         </div>
       )}
+
+      <AddedTravelList rows={data.addedRequests} />
 
       {/* Bookings above the policy limit — the traveler and Admin / HR both see these. */}
       <BookingDeviationList deviations={deviations} />

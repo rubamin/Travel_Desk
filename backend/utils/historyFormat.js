@@ -46,6 +46,7 @@ const AUDIT_TITLES = {
   PolicyDeviationRejected: null,
   CreatedWithPolicyDeviation: ['Request created — policy deviation, needs Business Head approval', 'warning'],
   Updated: ['Request edited', 'neutral'],
+  TravelAdded: ['Travel added to this request', 'info'],
   Submitted: ['Submitted for approval', 'info'],
   Deleted: ['Request deleted', 'danger'],
   SentToVendors: ['Sent to vendors for quotation', 'info'],

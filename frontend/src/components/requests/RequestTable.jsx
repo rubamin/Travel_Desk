@@ -1,6 +1,8 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import StatusBadge from './StatusBadge';
+import { useAuth } from '../../context/AuthContext';
+import { canRaiseRequests } from '../../utils/rbac';
 import { formatDate, formatTime, formatDateTime } from '../../utils/dateFormat';
 import { modeText, routeText } from '../../utils/requestRoute';
 import { REQUEST_STATUSES, statusLabel, isApprovalComplete } from '../../utils/requestStatus';
@@ -34,6 +36,8 @@ const GETTERS = {
  * "Sr. No" column keeps counting across pages of a server-paged list.
  */
 const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found.', columnFilters = null, srOffset = 0 }) => {
+  const { role, user } = useAuth();
+  const canEditRow = (row) => canRaiseRequests(role) && row.requester_code === user?.employeeId;
   const own = useColumnFilters();
   const cf = columnFilters || own;
   const shown = columnFilters ? (rows || []) : filterRows(rows, own.debounced, GETTERS, ['status']);
@@ -113,8 +117,12 @@ const RequestTable = ({ rows, compact = false, emptyMessage = 'No requests found
                   </span>
                 )}
               </td>
-              <td className="text-end">
-                <Link to={`/requests/${row.request_id}`} className="btn btn-sm btn-outline-primary">View</Link>
+              <td className="text-end text-nowrap">
+                {canEditRow(row) && (
+                  <Link to={`/travel-request/${row.request_id}/edit`} className="btn btn-sm btn-outline-secondary me-1">Edit</Link>
+                )}
+                {/* can_view false: listed in a dashboard report, but not a request this user may open. */}
+                {row.can_view !== false && <Link to={`/requests/${row.request_id}`} className="btn btn-sm btn-outline-primary">View</Link>}
               </td>
             </tr>
           ))}
